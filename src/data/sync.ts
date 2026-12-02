@@ -70,6 +70,8 @@ export async function login(userId: string, pin: string): Promise<Session> {
 }
 
 export async function logout() {
+  // Let a sync that's already running finish first, so it can't sign them back in afterwards.
+  if (running) await running.catch(() => {});
   const pending = await db.outbox.count();
   if (pending > 0) await sync();
   await db.kv.delete('session');
@@ -123,6 +125,9 @@ async function doSync() {
     if (!r.ok) return await handleError(r.error, r.auth);
     const p = r.data;
     await db.transaction('rw', db.kv, db.quotes, async () => {
+      // Signed out (or someone else signed in) while this was waiting on the server: drop the result.
+      const current = await getKv<Session>('session');
+      if (!current || current.token !== session.token) return;
       await setKv('session', { ...session, user: p.user });
       await setKv('catalog', p.catalog);
       await setKv('packaging', p.packaging);

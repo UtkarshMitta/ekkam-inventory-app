@@ -316,6 +316,7 @@ function Main({ session }: { session: Session }) {
 
 function AccountMenu({ session, pending, onClose }: { session: Session; pending: number; onClose: () => void }) {
   const [offline, setOffline] = useState(simulateOffline());
+  const [signingOut, setSigningOut] = useState(false);
   const p = session.user.permissions;
   return (
     <Modal title={session.user.name} onClose={onClose}>
@@ -352,8 +353,15 @@ function AccountMenu({ session, pending, onClose }: { session: Session; pending:
         <button className="btn" onClick={onClose}>
           Close
         </button>
-        <button className="btn primary" onClick={() => void logout()}>
-          Sign out
+        <button
+          className="btn primary"
+          disabled={signingOut}
+          onClick={() => {
+            setSigningOut(true);
+            void logout();
+          }}
+        >
+          {signingOut ? 'Signing out…' : 'Sign out'}
         </button>
       </div>
     </Modal>

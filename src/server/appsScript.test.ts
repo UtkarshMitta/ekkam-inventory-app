@@ -140,3 +140,28 @@ describe('Google Sheets adapter', () => {
     expect(changes[1][12]).toBe('approved');
   });
 });
+
+describe('demo data loaded into a real-looking sheet', () => {
+  it('lets every demo user sign in after loadDemoData', async () => {
+    const ss = new FakeSpreadsheet();
+    // Real Sheets turns "1234" into the number 1234 when it's written.
+    const set = FakeSheet.prototype.set;
+    FakeSheet.prototype.set = function (r, c, x) {
+      set.call(this, r, c, typeof x === 'string' && /^\d+(\.\d+)?$/.test(x) ? Number(x) : x);
+    };
+    Object.assign(globalThis, { SpreadsheetApp: { getActiveSpreadsheet: () => ss } });
+    const { loadDemoData } = await import('./appsScript');
+    loadDemoData();
+    const server = new Server(new SheetsStore(ss as never), memoryEnv());
+    for (const id of ['u1', 'u2', 'u3', 'u4']) {
+      const r = server.handle({ action: 'login', userId: id, pin: '1234' });
+      expect(r, id).toMatchObject({ ok: true });
+      const token = (r as { data: { token: string } }).data.token;
+      // A fresh store, as each Apps Script request gets.
+      const again = new Server(new SheetsStore(ss as never), memoryEnv());
+      expect(again.handle({ action: 'login', userId: id, pin: '1234' }), `${id} second sign-in`).toMatchObject({ ok: true });
+      expect(server.handle({ action: 'pull', token }), `${id} pull`).toMatchObject({ ok: true });
+    }
+    FakeSheet.prototype.set = set;
+  });
+});
