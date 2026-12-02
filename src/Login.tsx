@@ -44,7 +44,7 @@ export function Login() {
 
   return (
     <div className="login">
-      <img src="/brand/logo-tall.png" alt="Ekkam" />
+      <img src={`${import.meta.env.BASE_URL}brand/logo-tall.png`} alt="Ekkam" />
       <p className="muted" style={{ marginTop: 0 }}>Sales & Inventory</p>
       <form className="card grid" onSubmit={submit}>
         {users === null ? (

@@ -147,7 +147,7 @@ function Main({ session }: { session: Session }) {
       <header className="topbar">
         <div className="topbar-inner">
           <div className="brand">
-            <img src="/brand/logo-square.png" alt="" />
+            <img src={`${import.meta.env.BASE_URL}brand/logo-square.png`} alt="" />
             <span className="brand-name">EKKAM</span>
             {isDemo() && <span className="badge custom">demo</span>}
           </div>

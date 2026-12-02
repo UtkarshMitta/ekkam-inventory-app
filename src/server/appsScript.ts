@@ -6,6 +6,7 @@
 import { Server } from './core';
 import type { Request } from './protocol';
 import { TABLES, type Row, type ServerEnv, type TableName, type TableStore } from './schema';
+import { demoSeed } from './demoSeed';
 
 const SESSION_PREFIX = 'session:';
 
@@ -154,4 +155,13 @@ export function doGet() {
 export function setup() {
   const store = new SheetsStore(SpreadsheetApp.getActiveSpreadsheet());
   for (const t of Object.keys(TABLES) as TableName[]) store.all(t);
+}
+
+/** Run once from the Apps Script editor to fill empty tabs with the sample data. Never overwrites a tab that has rows. */
+export function loadDemoData() {
+  setup();
+  const store = new SheetsStore(SpreadsheetApp.getActiveSpreadsheet());
+  for (const [table, rows] of Object.entries(demoSeed) as [TableName, Row[]][]) {
+    if (store.all(table).length === 0 && rows.length) store.replaceAll(table, rows);
+  }
 }

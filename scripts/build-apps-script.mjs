@@ -19,6 +19,7 @@ const code = `${result.outputFiles[0].text}
 function doGet(e) { return EkkamBackend.doGet(e); }
 function doPost(e) { return EkkamBackend.doPost(e); }
 function setup() { return EkkamBackend.setup(); }
+function loadDemoData() { return EkkamBackend.loadDemoData(); }
 `;
 writeFileSync(`${outDir}/Code.js`, code);
 writeFileSync(`${outDir}/appsscript.json`, readFileSync('apps-script/appsscript.json'));

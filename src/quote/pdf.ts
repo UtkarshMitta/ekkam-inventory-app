@@ -21,9 +21,9 @@ async function toBase64(url: string) {
 /** Fonts and logo are bundled and cached by the service worker, so this works offline. */
 function loadAssets() {
   assets ??= Promise.all([
-    toBase64('/fonts/NotoSans_400Regular.ttf'),
-    toBase64('/fonts/NotoSans_600SemiBold.ttf'),
-    toBase64('/brand/logo-pdf.png'),
+    toBase64(`${import.meta.env.BASE_URL}fonts/NotoSans_400Regular.ttf`),
+    toBase64(`${import.meta.env.BASE_URL}fonts/NotoSans_600SemiBold.ttf`),
+    toBase64(`${import.meta.env.BASE_URL}brand/logo-pdf.png`),
   ]).then(([regular, semibold, logo]) => ({ regular, semibold, logo }));
   assets.catch(() => (assets = null));
   return assets;

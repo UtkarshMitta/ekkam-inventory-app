@@ -127,7 +127,7 @@ export function ShareBar({ view, phone }: { view: QuoteView; phone: string }) {
 export function QuotePaper({ view: v }: { view: QuoteView }) {
   return (
     <article className="paper">
-      <img className="logo" src="/brand/logo-square.png" alt="Ekkam" />
+      <img className="logo" src={`${import.meta.env.BASE_URL}brand/logo-square.png`} alt="Ekkam" />
       {v.companyLine && <div className="company">{v.companyLine}</div>}
       <div className="q-title">QUOTATION</div>
       <div className="meta">
