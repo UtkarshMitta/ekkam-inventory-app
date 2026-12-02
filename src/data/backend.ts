@@ -24,9 +24,15 @@ export const simulateOffline = () => localStorage.getItem(OFFLINE_KEY) === '1';
 export const setSimulateOffline = (on: boolean) => localStorage.setItem(OFFLINE_KEY, on ? '1' : '0');
 
 let demoServer: Server | null = null;
+/** Bump when the demo data changes shape, so old demo data in the browser is replaced. */
+const DEMO_VERSION = '2';
 
 function demo(): Server {
   if (!demoServer) {
+    if (localStorage.getItem('ekkam.demo.version') !== DEMO_VERSION) {
+      resetDemo();
+      localStorage.setItem('ekkam.demo.version', DEMO_VERSION);
+    }
     const sessions = new Map<string, string>(JSON.parse(localStorage.getItem('ekkam.demo.sessions') ?? '[]'));
     const env = memoryEnv(sessions);
     const setSession = env.setSession;

@@ -13,6 +13,9 @@ import type {
   User,
 } from '../lib/types';
 import type { OutboxRow } from './db';
+import type { InventoryData } from '../server/protocol';
+import type { ItemChange, StockEntry, StockLevels } from '../lib/types';
+import { applyMovements, buildItems, markDeleted, movements } from '../lib/stock';
 
 function useKv<T>(key: string, fallback: T): T {
   const v = useLiveQuery(() => db.kv.get(key), [key]);
@@ -106,4 +109,52 @@ export function useOnline(): boolean {
     };
   }, []);
   return online;
+}
+
+const EMPTY_INVENTORY: InventoryData = { warehouses: [], items: [], recipes: [], stock: {}, entries: [], itemChanges: [] };
+
+/** Inventory from the last sync with this device's unsent entries and edits laid on top. */
+export function useInventoryData(session: Session | null) {
+  const base = useKv<InventoryData | null>('inventory', null) ?? EMPTY_INVENTORY;
+  const outbox = useOutbox();
+  return useMemo(() => {
+    const user = session?.user;
+    const localEntries: StockEntry[] = [];
+    const localChanges: ItemChange[] = [];
+    const reviewed = new Set<string>();
+    const known = new Map(base.entries.map((e) => [e.id, e]));
+    for (const { op } of outbox) {
+      if (op.type === 'addEntry') {
+        const e = { ...op.entry, by: user?.id ?? '', byName: user?.name ?? '' };
+        localEntries.push(e);
+        known.set(e.id, e);
+      } else if (op.type === 'deleteEntry') {
+        const original = known.get(op.entryId);
+        if (!original) continue;
+        const del: StockEntry = { ...original, id: op.deletionId, type: 'deletion', at: op.at, date: op.at.slice(0, 10), by: user?.id ?? '', byName: user?.name ?? '', description: '', deletes: original.id };
+        delete del.deletedBy;
+        localEntries.push(del);
+        known.set(del.id, del);
+      } else if (op.type === 'saveItem') {
+        const current = base.items.find((i) => i.id === op.itemId);
+        localChanges.push({
+          id: op.id, type: op.isNew ? 'add' : 'edit', itemId: op.itemId, name: op.name, unit: op.unit, category: op.category,
+          oldName: current?.name ?? '', oldUnit: current?.unit ?? '', oldCategory: current?.category ?? '',
+          at: op.at, by: user?.id ?? '', byName: user?.name ?? '', status: 'pending', reviewedBy: '', reviewedAt: '',
+        });
+      } else if (op.type === 'reviewItemChange') {
+        reviewed.add(op.changeId);
+      }
+    }
+
+    // Stock: last synced levels plus what unsent entries do.
+    const stock: StockLevels = structuredClone(base.stock);
+    for (const e of localEntries) applyMovements(stock, movements(e, known));
+
+    const entries = markDeleted([...localEntries.reverse(), ...base.entries]);
+    const items = buildItems(base.items, localChanges);
+    const itemChanges = [...localChanges, ...base.itemChanges].filter((c) => !reviewed.has(c.id));
+    const pendingEntryIds = new Set(localEntries.map((e) => e.id));
+    return { ...base, stock, entries, items, itemChanges, pendingEntryIds };
+  }, [base, outbox, session]);
 }

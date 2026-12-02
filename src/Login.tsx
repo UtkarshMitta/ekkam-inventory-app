@@ -45,7 +45,7 @@ export function Login() {
   return (
     <div className="login">
       <img src="/brand/logo-tall.png" alt="Ekkam" />
-      <p className="muted" style={{ marginTop: 0 }}>Sales</p>
+      <p className="muted" style={{ marginTop: 0 }}>Sales & Inventory</p>
       <form className="card grid" onSubmit={submit}>
         {users === null ? (
           <p className="muted">Loading…</p>
@@ -67,7 +67,7 @@ export function Login() {
           PIN
           <input className="pin" type="password" inputMode="numeric" autoComplete="current-password" value={pin} onChange={(e) => setPin(e.target.value)} />
         </label>
-        {isDemo() && <p className="tiny muted" style={{ margin: 0 }}>Demo mode with sample products. Every demo user’s PIN is 1234.</p>}
+        {isDemo() && <p className="tiny muted" style={{ margin: 0 }}>Demo mode with sample data. Every demo user’s PIN is 1234.</p>}
         {error && <p className="error-text" style={{ margin: 0 }}>{error}</p>}
         <button className="btn primary" disabled={busy || !userId || !pin}>
           {busy ? 'Signing in…' : 'Sign in'}

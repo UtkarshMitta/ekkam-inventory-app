@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { enqueue } from '../data/sync';
 import { formatInr } from '../lib/pricing';
 import { skuLabel, uid } from '../lib/defaults';
-import type { CatalogChange, CustomPriceLog, Permissions, Sku, User } from '../lib/types';
+import type { CatalogChange, CustomPriceLog, ItemChange, Permissions, Sku, User, Warehouse } from '../lib/types';
 import { Modal, NumberInput, useToast } from '../ui/ui';
 
 type Tab = 'review' | 'custom' | 'products' | 'users';
@@ -18,8 +18,17 @@ export function adminTabs(p: Permissions): Tab[] {
 
 const LABELS: Record<Tab, string> = { review: 'Review', custom: 'Custom prices', products: 'Products', users: 'Users' };
 
-export function Admin(props: { user: User; changes: CatalogChange[]; customPrices: CustomPriceLog[]; catalog: Sku[]; users: User[] }) {
+export function Admin(props: {
+  user: User;
+  changes: CatalogChange[];
+  itemChanges: ItemChange[];
+  customPrices: CustomPriceLog[];
+  catalog: Sku[];
+  users: User[];
+  warehouses: Warehouse[];
+}) {
   const tabs = adminTabs(props.user.permissions);
+  const reviewCount = props.changes.length + props.itemChanges.length;
   const [tab, setTab] = useState<Tab>(tabs[0]);
   return (
     <>
@@ -28,15 +37,16 @@ export function Admin(props: { user: User; changes: CatalogChange[]; customPrice
           {tabs.map((t) => (
             <button key={t} className={tab === t ? 'on' : ''} onClick={() => setTab(t)}>
               {LABELS[t]}
-              {t === 'review' && props.changes.length > 0 && ` (${props.changes.length})`}
+              {t === 'review' && reviewCount > 0 && ` (${reviewCount})`}
             </button>
           ))}
         </div>
       </div>
       {tab === 'review' && <Review changes={props.changes} />}
+      {tab === 'review' && props.itemChanges.length > 0 && <ItemReview changes={props.itemChanges} />}
       {tab === 'custom' && <CustomPrices log={props.customPrices} />}
       {tab === 'products' && <Products catalog={props.catalog} />}
-      {tab === 'users' && <Users users={props.users} me={props.user} />}
+      {tab === 'users' && <Users users={props.users} me={props.user} warehouses={props.warehouses} />}
     </>
   );
 }
@@ -78,6 +88,58 @@ function Review({ changes }: { changes: CatalogChange[] }) {
             </div>
             <div className="tiny muted">
               {c.byName} · {when(c.at)} {c.privileged ? '· already live in the app' : '· shown as unapproved'}
+            </div>
+          </div>
+          <button className="btn small danger" onClick={() => review(c, 'reject')}>
+            Reject
+          </button>
+          <button className="btn small primary" onClick={() => review(c, 'approve')}>
+            Approve
+          </button>
+        </div>
+      ))}
+    </section>
+  );
+}
+
+function ItemReview({ changes }: { changes: ItemChange[] }) {
+  const toast = useToast();
+  const review = async (c: ItemChange, decision: 'approve' | 'reject') => {
+    await enqueue({ type: 'reviewItemChange', id: uid('op-'), at: now(), changeId: c.id, decision });
+    toast(decision === 'approve' ? 'Approved — written to the Stock Items sheet on next sync' : 'Rejected');
+  };
+  return (
+    <section className="card">
+      <div className="card-head">
+        <h2>Stock items</h2>
+      </div>
+      <p className="small muted" style={{ marginTop: 0 }}>
+        These are already live in the app. Approving writes them into the master Stock Items sheet.
+      </p>
+      {changes.map((c) => (
+        <div key={c.id} className="list-item">
+          <div className="main">
+            <div className="title">
+              {c.name} <span className="badge pending">{c.type === 'add' ? 'new item' : 'edited'}</span>
+            </div>
+            <div className="small">
+              {c.type === 'add' ? (
+                <>
+                  Counted in {c.unit}
+                  {c.category && ` · ${c.category}`}
+                </>
+              ) : (
+                [
+                  c.oldName !== c.name && `Name: ${c.oldName} → ${c.name}`,
+                  c.oldUnit !== c.unit && `Unit: ${c.oldUnit} → ${c.unit}`,
+                  c.oldCategory !== c.category && `Category: ${c.oldCategory || '—'} → ${c.category || '—'}`,
+                ]
+                  .filter(Boolean)
+                  .join(' · ') || 'No changes'
+              )}
+            </div>
+            <div className="tiny muted">
+              {c.byName} · {when(c.at)}
             </div>
           </div>
           <button className="btn small danger" onClick={() => review(c, 'reject')}>
@@ -206,19 +268,53 @@ function Products({ catalog }: { catalog: Sku[] }) {
   );
 }
 
-const PERMS: [keyof Omit<Permissions, 'maxDiscount'>, string][] = [
-  ['editCatalog', 'Edit products & prices (live)'],
-  ['removeItems', 'Remove items'],
-  ['viewCustomPrices', 'See custom prices'],
-  ['approveMaster', 'Approve to master sheet'],
-  ['viewAllQuotes', 'See everyone’s quotes'],
-  ['manageUsers', 'Manage users'],
+type Flag = { [K in keyof Permissions]: Permissions[K] extends boolean ? K : never }[keyof Permissions];
+
+const GROUPS: { title: string; segment?: 'sales' | 'inventory'; perms: [Flag, string, string?][] }[] = [
+  {
+    title: 'Access',
+    perms: [
+      ['sales', 'Sales', 'Calculator, quotes and sales history'],
+      ['inventory', 'Inventory', 'Stock, stock entries and inventory history'],
+    ],
+  },
+  {
+    title: 'Sales',
+    segment: 'sales',
+    perms: [
+      ['editCatalog', 'Edit products & prices (live)'],
+      ['removeItems', 'Remove products'],
+      ['viewCustomPrices', 'See custom prices'],
+      ['viewAllQuotes', 'See everyone’s quotes'],
+    ],
+  },
+  {
+    title: 'Inventory',
+    segment: 'inventory',
+    perms: [
+      ['viewAllWarehouses', 'View stock in all warehouses', 'Off: they only see their own warehouses'],
+      ['editStockItems', 'Add & edit stock items'],
+      ['deleteOthersEntries', 'Delete other people’s entries', 'Everyone can delete their own'],
+    ],
+  },
+  {
+    title: 'Admin',
+    perms: [
+      ['approveMaster', 'Approve changes to the master sheet'],
+      ['manageUsers', 'Manage users'],
+    ],
+  },
 ];
 
-function Users({ users, me }: { users: User[]; me: User }) {
+function Users({ users, me, warehouses }: { users: User[]; me: User; warehouses: Warehouse[] }) {
   const toast = useToast();
   const set = async (u: User, patch: Partial<Permissions> & { active?: boolean }) => {
     await enqueue({ type: 'updateUser', id: uid('op-'), at: now(), userId: u.id, patch });
+  };
+  const summary = (u: User) => {
+    const p = u.permissions;
+    const parts = [p.sales && `sales (max ${p.maxDiscount}%)`, p.inventory && 'inventory'].filter(Boolean);
+    return parts.join(' · ') || 'no access';
   };
   return (
     <section className="card">
@@ -234,34 +330,73 @@ function Users({ users, me }: { users: User[]; me: User }) {
             <span style={{ flex: 1, fontWeight: 600, opacity: u.active ? 1 : 0.5 }}>
               {u.name} {!u.active && <span className="badge pending">inactive</span>}
             </span>
-            <span className="small muted">max {u.permissions.maxDiscount}% discount</span>
+            <span className="small muted">{summary(u)}</span>
           </summary>
-          <div style={{ padding: '8px 0 4px' }}>
-            <div className="switch" style={{ cursor: 'default' }}>
-              <span className="text">Maximum discount</span>
-              <div style={{ width: 80 }}>
-                <MaxDiscount value={u.permissions.maxDiscount} onSave={(v) => set(u, { maxDiscount: v }).then(() => toast(`${u.name}: max discount ${v}%`))} />
-              </div>
-              <span>%</span>
-            </div>
-            {PERMS.map(([k, label]) => (
-              <label className="switch" key={k}>
-                <span className="text">{label}</span>
-                <input
-                  type="checkbox"
-                  role="switch"
-                  checked={u.permissions[k]}
-                  disabled={u.id === me.id && k === 'manageUsers'}
-                  onChange={(e) => set(u, { [k]: e.target.checked })}
-                />
-              </label>
-            ))}
-            <label className="switch">
+          <div style={{ padding: '4px 0 4px' }}>
+            {GROUPS.map((g) =>
+              g.segment && !u.permissions[g.segment] ? null : (
+                <div key={g.title} className="group" style={{ marginTop: 12 }}>
+                  <h3>{g.title}</h3>
+                  {g.segment === 'sales' && (
+                    <div className="switch" style={{ cursor: 'default' }}>
+                      <span className="text">Maximum discount</span>
+                      <div style={{ width: 80 }}>
+                        <MaxDiscount value={u.permissions.maxDiscount} onSave={(v) => set(u, { maxDiscount: v }).then(() => toast(`${u.name}: max discount ${v}%`))} />
+                      </div>
+                      <span>%</span>
+                    </div>
+                  )}
+                  {g.segment === 'inventory' && (
+                    <div className="switch" style={{ cursor: 'default', alignItems: 'flex-start' }}>
+                      <span className="text">
+                        Makes entries for
+                        <span className="hint">They can only add stock entries for these warehouses.</span>
+                      </span>
+                      <div className="chips" style={{ justifyContent: 'flex-end', maxWidth: 260 }}>
+                        {warehouses.map((w) => {
+                          const on = u.permissions.warehouses.includes(w.id);
+                          return (
+                            <button
+                              key={w.id}
+                              className={`chip ${on ? 'on' : ''}`}
+                              onClick={() =>
+                                set(u, { warehouses: on ? u.permissions.warehouses.filter((x) => x !== w.id) : [...u.permissions.warehouses, w.id] })
+                              }
+                            >
+                              {on ? '✓ ' : ''}
+                              {w.name}
+                            </button>
+                          );
+                        })}
+                        {warehouses.length === 0 && <span className="tiny muted">Add warehouses in the Warehouses sheet.</span>}
+                      </div>
+                    </div>
+                  )}
+                  {g.perms.map(([k, label, hint]) => (
+                    <label className="switch" key={k}>
+                      <span className="text">
+                        {label}
+                        {hint && <span className="hint">{hint}</span>}
+                      </span>
+                      <input
+                        type="checkbox"
+                        role="switch"
+                        aria-label={label}
+                        checked={u.permissions[k]}
+                        disabled={u.id === me.id && k === 'manageUsers'}
+                        onChange={(e) => set(u, { [k]: e.target.checked })}
+                      />
+                    </label>
+                  ))}
+                </div>
+              ),
+            )}
+            <label className="switch" style={{ marginTop: 8 }}>
               <span className="text">
                 Active
                 <span className="hint">Inactive users can’t sign in or sync.</span>
               </span>
-              <input type="checkbox" role="switch" checked={u.active} disabled={u.id === me.id} onChange={(e) => set(u, { active: e.target.checked })} />
+              <input type="checkbox" role="switch" aria-label="Active" checked={u.active} disabled={u.id === me.id} onChange={(e) => set(u, { active: e.target.checked })} />
             </label>
           </div>
         </details>

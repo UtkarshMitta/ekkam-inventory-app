@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useCatalogData, useOutbox, useSession, useSyncState } from './data/hooks';
+import { useCatalogData, useInventoryData, useOutbox, useSession, useSyncState } from './data/hooks';
 import { getKv, setKv } from './data/db';
 import { logout, onSyncError, startAutoSync, sync } from './data/sync';
 import { isDemo, setSimulateOffline, simulateOffline } from './data/backend';
@@ -12,8 +12,23 @@ import { emptyDraft, uid } from './lib/defaults';
 import type { Quote, QuoteDraft } from './lib/types';
 import { Modal, timeAgo, useToast } from './ui/ui';
 import type { Session } from './data/sync';
+import { ALL, StockView, warehouseScope } from './inventory/StockView';
+import { EntryForm } from './inventory/EntryForm';
+import { InventoryHistory } from './inventory/InventoryHistory';
+import type { Permissions } from './lib/types';
 
-type Tab = 'calc' | 'history' | 'admin';
+type Tab = 'calc' | 'history' | 'stock' | 'entry' | 'invHistory' | 'admin';
+type Segment = 'sales' | 'inventory';
+const SEGMENT_OF: Partial<Record<Tab, Segment>> = { calc: 'sales', history: 'sales', stock: 'inventory', entry: 'inventory', invHistory: 'inventory' };
+const SEGMENT_KEY = 'ekkam.segment';
+const WAREHOUSE_KEY = 'ekkam.warehouse';
+
+function startTab(p: Permissions): Tab {
+  const last = localStorage.getItem(SEGMENT_KEY);
+  if (p.inventory && (last === 'inventory' || !p.sales)) return 'stock';
+  if (p.sales) return 'calc';
+  return 'admin';
+}
 type View = { tab: Tab; quote: Quote | null };
 
 const STALE_DAYS = 3;
@@ -41,10 +56,37 @@ const toDraft = (q: Quote): QuoteDraft => ({
 function Main({ session }: { session: Session }) {
   const user = session.user;
   const data = useCatalogData(session);
+  const inv = useInventoryData(session);
   const sync$ = useSyncState();
   const outbox = useOutbox();
   const toast = useToast();
-  const [view, setView] = useState<View>({ tab: 'calc', quote: null });
+  const p = user.permissions;
+  const [view, setView] = useState<View>(() => ({ tab: startTab(p), quote: null }));
+  const segment: Segment = SEGMENT_OF[view.tab] ?? (localStorage.getItem(SEGMENT_KEY) === 'inventory' ? 'inventory' : 'sales');
+  const go = (tab: Tab) => {
+    const seg = SEGMENT_OF[tab];
+    if (seg) localStorage.setItem(SEGMENT_KEY, seg);
+    setView({ tab, quote: null });
+    window.scrollTo(0, 0);
+  };
+
+  // Warehouse shown on the Stock screen: last choice if still allowed, else their own, else all.
+  const scope = warehouseScope(user, inv.warehouses);
+  const [warehousePick, setWarehousePick] = useState(() => localStorage.getItem(WAREHOUSE_KEY) ?? '');
+  const warehouse =
+    (warehousePick === ALL && scope.showAll) || scope.visible.some((w) => w.id === warehousePick)
+      ? warehousePick
+      : scope.own.find((w) => scope.visible.includes(w))?.id ?? (scope.showAll ? ALL : scope.visible[0]?.id ?? '');
+  const pickWarehouse = (w: string) => {
+    localStorage.setItem(WAREHOUSE_KEY, w);
+    setWarehousePick(w);
+  };
+
+  // If permissions change on sync, don't leave them on a screen they can no longer use.
+  useEffect(() => {
+    const seg = SEGMENT_OF[view.tab];
+    if ((seg === 'sales' && !p.sales) || (seg === 'inventory' && !p.inventory)) setView({ tab: startTab(p), quote: null });
+  }, [p, view.tab]);
   const [draft, setDraftState] = useState<QuoteDraft | null>(null);
   const [editing, setEditing] = useState<Quote | null>(null);
   const [menu, setMenu] = useState(false);
@@ -94,6 +136,7 @@ function Main({ session }: { session: Session }) {
   );
 
   const tabs = adminTabs(user.permissions);
+  const reviewCount = p.approveMaster ? data.changes.length + inv.itemChanges.length : 0;
   const stale = sync$.lastSync && Date.now() - new Date(sync$.lastSync).getTime() > STALE_DAYS * 86400_000;
   const offline = sync$.status === 'offline';
 
@@ -125,16 +168,43 @@ function Main({ session }: { session: Session }) {
           </button>
         </div>
         <nav className="tabs">
-          <button className={`tab ${view.tab === 'calc' && !view.quote ? 'active' : ''}`} onClick={() => setView({ tab: 'calc', quote: null })}>
-            Calculator
-          </button>
-          <button className={`tab ${view.tab === 'history' ? 'active' : ''}`} onClick={() => setView({ tab: 'history', quote: null })}>
-            History
-          </button>
+          {p.sales && p.inventory && (
+            <div className="seg segment-switch">
+              <button className={segment === 'sales' ? 'on' : ''} onClick={() => go('calc')}>
+                Sales
+              </button>
+              <button className={segment === 'inventory' ? 'on' : ''} onClick={() => go('stock')}>
+                Inventory
+              </button>
+            </div>
+          )}
+          {segment === 'sales' && p.sales && (
+            <>
+              <button className={`tab ${view.tab === 'calc' && !view.quote ? 'active' : ''}`} onClick={() => go('calc')}>
+                Calculator
+              </button>
+              <button className={`tab ${view.tab === 'history' ? 'active' : ''}`} onClick={() => go('history')}>
+                History
+              </button>
+            </>
+          )}
+          {segment === 'inventory' && p.inventory && (
+            <>
+              <button className={`tab ${view.tab === 'stock' ? 'active' : ''}`} onClick={() => go('stock')}>
+                Stock
+              </button>
+              <button className={`tab ${view.tab === 'entry' ? 'active' : ''}`} onClick={() => go('entry')}>
+                New entry
+              </button>
+              <button className={`tab ${view.tab === 'invHistory' ? 'active' : ''}`} onClick={() => go('invHistory')}>
+                History
+              </button>
+            </>
+          )}
           {tabs.length > 0 && (
-            <button className={`tab ${view.tab === 'admin' ? 'active' : ''}`} onClick={() => setView({ tab: 'admin', quote: null })}>
+            <button className={`tab ${view.tab === 'admin' ? 'active' : ''}`} onClick={() => go('admin')}>
               Admin
-              {data.changes.length > 0 && user.permissions.approveMaster && <span className="count">{data.changes.length}</span>}
+              {reviewCount > 0 && <span className="count">{reviewCount}</span>}
             </button>
           )}
         </nav>
@@ -144,7 +214,7 @@ function Main({ session }: { session: Session }) {
         {(offline || stale) && (
           <div className="banner">
             {offline ? 'You’re offline. ' : ''}
-            Prices were last updated {timeAgo(sync$.lastSync)}.{' '}
+            {segment === 'inventory' ? 'Stock' : 'Prices'} last updated {timeAgo(sync$.lastSync)}.{' '}
             {offline ? 'Everything you do is saved and will sync when you’re back online.' : 'Connect to the internet to refresh them.'}
           </div>
         )}
@@ -188,8 +258,34 @@ function Main({ session }: { session: Session }) {
           />
         ) : view.tab === 'history' ? (
           <History user={user} pendingQuoteIds={pendingQuoteIds} onOpen={(q) => setView({ tab: 'history', quote: q })} />
+        ) : view.tab === 'stock' ? (
+          <StockView user={user} warehouses={inv.warehouses} items={inv.items} stock={inv.stock} warehouse={warehouse} onWarehouse={pickWarehouse} />
+        ) : view.tab === 'entry' ? (
+          <EntryForm
+            user={user}
+            warehouses={inv.warehouses}
+            items={inv.items}
+            recipes={inv.recipes}
+            stock={inv.stock}
+            preferredWarehouse={warehouse}
+            onSaved={() => window.scrollTo(0, 0)}
+          />
+        ) : view.tab === 'invHistory' ? (
+          <InventoryHistory user={user} warehouses={inv.warehouses} entries={inv.entries} pendingIds={inv.pendingEntryIds} />
+        ) : tabs.length > 0 ? (
+          <Admin
+            user={user}
+            changes={data.changes}
+            itemChanges={inv.itemChanges}
+            customPrices={data.customPrices}
+            catalog={data.catalog}
+            users={data.users}
+            warehouses={inv.warehouses}
+          />
         ) : (
-          <Admin user={user} changes={data.changes} customPrices={data.customPrices} catalog={data.catalog} users={data.users} />
+          <section className="card">
+            <div className="empty">Your account doesn’t have access to anything yet. Ask an admin to turn on Sales or Inventory for you.</div>
+          </section>
         )}
       </main>
 

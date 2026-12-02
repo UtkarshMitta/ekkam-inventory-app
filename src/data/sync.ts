@@ -130,6 +130,7 @@ async function doSync() {
       await setKv('changes', p.changes);
       await setKv('customPrices', p.customPrices);
       await setKv('users', p.users);
+      await setKv('inventory', p.inventory);
       await setKv('lastSync', p.serverTime);
       // Keep local edits that are newer than the server copy (still waiting in the outbox).
       const local = new Map((await db.quotes.bulkGet(p.quotes.map((q) => q.id))).filter(Boolean).map((q) => [q!.id, q!]));

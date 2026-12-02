@@ -14,9 +14,9 @@ export default defineConfig({
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
       },
       manifest: {
-        name: 'Ekkam Sales',
+        name: 'Ekkam',
         short_name: 'Ekkam',
-        description: 'Hamper calculator and quotations for the Ekkam sales team',
+        description: 'Ekkam sales quotations and inventory',
         theme_color: '#ffffff',
         background_color: '#ffffff',
         display: 'standalone',

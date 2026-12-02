@@ -2,11 +2,18 @@ import type {
   AppSettings,
   CatalogChange,
   CustomPriceLog,
+  ItemChange,
   PackagingOption,
   Permissions,
   Quote,
+  Recipe,
   Sku,
+  StockEntry,
+  StockItem,
+  StockLevels,
+  Unit,
   User,
+  Warehouse,
 } from '../lib/types';
 
 /** Changes made in the app. Queued while offline and sent in order when back online. */
@@ -22,7 +29,12 @@ export type Op =
     }
   | { type: 'saveQuote'; id: string; at: string; quote: Quote }
   | { type: 'reviewChange'; id: string; at: string; changeId: string; decision: 'approve' | 'reject' }
-  | { type: 'updateUser'; id: string; at: string; userId: string; patch: Partial<Permissions> & { active?: boolean } };
+  | { type: 'updateUser'; id: string; at: string; userId: string; patch: Partial<Permissions> & { active?: boolean } }
+  // Inventory
+  | { type: 'addEntry'; id: string; at: string; entry: StockEntry }
+  | { type: 'deleteEntry'; id: string; at: string; entryId: string; deletionId: string }
+  | { type: 'saveItem'; id: string; at: string; itemId: string; name: string; unit: Unit; category: string; isNew: boolean }
+  | { type: 'reviewItemChange'; id: string; at: string; changeId: string; decision: 'approve' | 'reject' };
 
 export type Request =
   | { action: 'users' }
@@ -47,7 +59,20 @@ export interface PullResponse {
   customPrices: CustomPriceLog[];
   /** All users with permissions (only for user managers). */
   users: User[];
+  inventory: InventoryData | null;
   serverTime: string;
+}
+
+export interface InventoryData {
+  /** All warehouses (for names); stock and entries only cover the ones this user can view. */
+  warehouses: Warehouse[];
+  items: StockItem[];
+  recipes: Recipe[];
+  stock: StockLevels;
+  /** Newest entries first, deletions included. */
+  entries: StockEntry[];
+  /** Item changes waiting for the master sheet (only for users who can approve). */
+  itemChanges: ItemChange[];
 }
 
 export interface OpResult {

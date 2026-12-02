@@ -7,6 +7,8 @@ import { DEFAULT_GST_RATE } from '../lib/defaults';
 import type { AppSettings, CatalogChange, CustomPriceLog, Quote, Sku, User } from '../lib/types';
 import type { Op, OpResult, PublicUser, PullResponse, Request, Response } from './protocol';
 import type { Row, ServerEnv, TableStore } from './schema';
+import { formatWarehouseList, Inventory, InventoryError, parseWarehouseList, warehouses } from './inventory';
+import type { Warehouse } from '../lib/types';
 
 const PIN_PREFIX = 'h:';
 const MAX_QUOTES_PULLED = 1000;
@@ -24,7 +26,9 @@ const num = (v: unknown) => {
 };
 const bool = (v: unknown) => v === true || /^(true|yes|y|1)$/i.test(str(v).trim());
 
-function toUser(r: Row): User {
+const blankOr = (v: unknown, fallback: boolean) => (v === '' || v == null ? fallback : bool(v));
+
+function toUser(r: Row, allWarehouses: Warehouse[]): User {
   return {
     id: str(r.id),
     name: str(r.name),
@@ -37,6 +41,13 @@ function toUser(r: Row): User {
       approveMaster: bool(r.approveMaster),
       manageUsers: bool(r.manageUsers),
       viewAllQuotes: bool(r.viewAllQuotes),
+      // Existing users without these columns filled in keep Sales and don't get Inventory.
+      sales: blankOr(r.sales, true),
+      inventory: blankOr(r.inventory, false),
+      warehouses: parseWarehouseList(r.warehouses, allWarehouses),
+      viewAllWarehouses: bool(r.viewAllWarehouses),
+      editStockItems: bool(r.editStockItems),
+      deleteOthersEntries: bool(r.deleteOthersEntries),
     },
   };
 }
@@ -95,10 +106,11 @@ export class Server {
   // ---- auth ----
 
   private users(): { user: User; pin: string }[] {
+    const all = warehouses(this.db);
     return this.db
       .all('users')
       .filter((r) => str(r.id) && str(r.name))
-      .map((r) => ({ user: toUser(r), pin: str(r.pin) }));
+      .map((r) => ({ user: toUser(r, all), pin: str(r.pin) }));
   }
 
   private publicUsers(): PublicUser[] {
@@ -200,6 +212,7 @@ export class Server {
             .sort((a, b) => b.at.localeCompare(a.at))
         : [],
       users: p.manageUsers ? this.users().map((u) => u.user) : [],
+      inventory: p.inventory || p.manageUsers ? new Inventory(this.db).pull(user) : null,
       serverTime: this.env.now(),
     };
   }
@@ -212,6 +225,7 @@ export class Server {
         this.apply(user, op);
         return { id: op.id, ok: true };
       } catch (e) {
+        if (e instanceof InventoryError) return { id: op.id, ok: false, error: e.message };
         return { id: op.id, ok: false, error: e instanceof Error ? e.message : String(e) };
       }
     });
@@ -227,7 +241,15 @@ export class Server {
 
   private apply(user: User, op: Op) {
     const p = user.permissions;
+    const salesOps: Op['type'][] = ['addProduct', 'changePrice', 'removeProduct', 'logCustomPrice', 'saveQuote'];
+    if (salesOps.includes(op.type)) this.require(p.sales, 'use sales');
     switch (op.type) {
+      case 'addEntry':
+      case 'deleteEntry':
+      case 'saveItem':
+      case 'reviewItemChange':
+        new Inventory(this.db).apply(user, op, this.env.now());
+        return;
       case 'addProduct': {
         if (this.has('changes', op.id)) return; // already received
         const name = str(op.name).trim();
@@ -368,7 +390,9 @@ export class Server {
         const patch: Row = {};
         for (const [k, v] of Object.entries(op.patch)) {
           if (v === undefined) continue;
-          patch[k] = k === 'maxDiscount' ? Math.min(100, Math.max(0, num(v))) : Boolean(v);
+          if (k === 'maxDiscount') patch[k] = Math.min(100, Math.max(0, num(v)));
+          else if (k === 'warehouses') patch[k] = formatWarehouseList(Array.isArray(v) ? v.map(String) : [], warehouses(this.db));
+          else patch[k] = Boolean(v);
         }
         this.db.update('users', op.userId, patch);
         return;

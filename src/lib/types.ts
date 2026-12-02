@@ -32,6 +32,112 @@ export interface Permissions {
   approveMaster: boolean;
   manageUsers: boolean;
   viewAllQuotes: boolean;
+  /** Can use the Sales segment. */
+  sales: boolean;
+  /** Can use the Inventory segment. */
+  inventory: boolean;
+  /** Warehouse IDs this user can make stock entries for. */
+  warehouses: string[];
+  /** Can view stock in every warehouse, not just their own. */
+  viewAllWarehouses: boolean;
+  /** Can add and edit stock items (names, units, categories). */
+  editStockItems: boolean;
+  /** Can delete stock entries made by other people. */
+  deleteOthersEntries: boolean;
+}
+
+// ---------- Inventory ----------
+
+export type Unit = 'units' | 'kg' | 'g' | 'L' | 'ml';
+
+export interface Warehouse {
+  id: Id;
+  name: string;
+}
+
+export interface StockItem {
+  id: Id;
+  name: string;
+  /** Unit stock is counted in. */
+  unit: Unit;
+  category: string;
+  /** Added or edited in the app and not yet approved into the master sheet. */
+  pendingMaster: boolean;
+}
+
+export interface RecipeInput {
+  itemId: Id;
+  qty: number;
+  unit: Unit;
+}
+
+/** A fixed recipe: one batch makes `makes` of the output item from these inputs. */
+export interface Recipe {
+  outputItemId: Id;
+  makes: number;
+  inputs: RecipeInput[];
+}
+
+export interface EntryLine {
+  itemId: Id;
+  /** Name when the entry was made, so history reads correctly after renames. */
+  itemName: string;
+  qty: number;
+  unit: Unit;
+  /** qty converted to the item's own unit. */
+  baseQty: number;
+}
+
+export type EntryType = 'inward' | 'manufacture' | 'outward' | 'transfer' | 'deletion';
+export type OutwardType = 'sale' | 'expiry' | 'sampling' | 'other';
+
+export interface StockEntry {
+  id: Id;
+  type: EntryType;
+  /** When it was recorded. */
+  at: string;
+  /** Date of the entry (YYYY-MM-DD). */
+  date: string;
+  by: Id;
+  byName: string;
+  warehouseId: Id;
+  /** Transfers only. */
+  toWarehouseId: Id;
+  /** Supplier/source (inward) or recipient (outward). */
+  party: string;
+  outwardType: OutwardType | '';
+  /** Outward only (YYYY-MM-DD). */
+  dispatchDate: string;
+  description: string;
+  /** Items received, sent, moved, or produced (manufacture). */
+  lines: EntryLine[];
+  /** Manufacture only: raw materials and packaging used up. */
+  inputs: EntryLine[];
+  /** Deletion entries: the entry this cancels. */
+  deletes: Id;
+  /** Set on an entry that has been deleted: the deletion entry's ID. */
+  deletedBy?: Id;
+}
+
+/** Stock on hand: warehouse → item → quantity (in the item's unit). */
+export type StockLevels = Record<Id, Record<Id, number>>;
+
+export interface ItemChange {
+  id: Id;
+  type: 'add' | 'edit';
+  itemId: Id;
+  name: string;
+  unit: Unit;
+  category: string;
+  oldName: string;
+  oldUnit: string;
+  oldCategory: string;
+  at: string;
+  by: Id;
+  byName: string;
+  status: 'pending' | 'approved' | 'rejected';
+  reviewedBy: string;
+  reviewedAt: string;
 }
 
 export interface User {
