@@ -58,8 +58,17 @@ To connect the real price list, see [docs/GOOGLE_SHEETS_SETUP.md](docs/GOOGLE_SH
 
 ## Hosting
 
-`dist/` is a static site. Host it on any static host (Netlify, Vercel, Cloudflare Pages, Firebase Hosting).
-It must be served over HTTPS for offline use and "Add to Home Screen" to work.
+The live app is on **GitHub Pages**: every push to `main` runs the tests, builds, and publishes
+(`.github/workflows/deploy.yml`). Production builds talk to the Google Sheets backend in `.env.production`.
+
+The backend is the Apps Script project in `.clasp.json`. After changing anything in `src/server/`, redeploy it
+(the app keeps the same URL):
+
+```bash
+npm run build:apps-script && npx clasp push --force && npx clasp update-deployment <deploymentId>
+```
+
+`dist/` is a plain static site, so any HTTPS static host works too.
 
 ## Code map
 

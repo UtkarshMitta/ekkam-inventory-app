@@ -4,3 +4,4 @@ dist-apps-script
 .DS_Store
 *.local
 .claude/
+.clasp.nyu.json

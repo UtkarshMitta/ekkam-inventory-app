@@ -20,6 +20,7 @@
   },
   "devDependencies": {
     "@expo-google-fonts/noto-sans": "^0.4.2",
+    "@google/clasp": "^3.4.1",
     "@types/google-apps-script": "^2.0.18",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
