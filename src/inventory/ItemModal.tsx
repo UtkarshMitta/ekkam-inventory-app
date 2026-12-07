@@ -10,6 +10,8 @@ export function ItemModal(props: {
   item: StockItem | null;
   initialName?: string;
   items: StockItem[];
+  /** Categories set by admins; the only ones allowed. */
+  categories: string[];
   hasStock: boolean;
   onClose: () => void;
   onSaved?: (item: StockItem) => void;
@@ -19,7 +21,7 @@ export function ItemModal(props: {
   const [unit, setUnit] = useState<Unit>(props.item?.unit ?? 'units');
   const [category, setCategory] = useState(props.item?.category ?? '');
   const [error, setError] = useState('');
-  const categories = [...new Set(props.items.map((i) => i.category).filter(Boolean))].sort();
+  const categories = props.categories;
 
   const save = async () => {
     const n = name.trim();
@@ -27,10 +29,11 @@ export function ItemModal(props: {
     if (props.items.some((i) => i.name.toLowerCase() === n.toLowerCase() && i.id !== props.item?.id)) {
       return setError(`${n} already exists`);
     }
+    if (categories.length && !categories.includes(category)) return setError('Choose a category');
     const itemId = props.item?.id ?? uid('i-').slice(0, 12);
     await enqueue({ type: 'saveItem', id: uid('op-'), at: new Date().toISOString(), itemId, name: n, unit, category: category.trim(), isNew: !props.item });
     toast(props.item ? 'Item updated' : 'Item added');
-    props.onSaved?.({ id: itemId, name: n, unit, category: category.trim(), pendingMaster: true });
+    props.onSaved?.({ id: itemId, name: n, unit, category: category.trim(), pendingMaster: true, unapproved: false, fromProduct: false });
     props.onClose();
   };
 
@@ -60,17 +63,24 @@ export function ItemModal(props: {
           </label>
           <label className="field">
             Category
-            <input type="text" list="item-categories" value={category} onChange={(e) => setCategory(e.target.value)} placeholder="e.g. Packaging" />
-            <datalist id="item-categories">
+            <select value={categories.includes(category) ? category : ''} onChange={(e) => setCategory(e.target.value)}>
+              <option value="">{categories.length ? 'Choose…' : 'No categories set up yet'}</option>
               {categories.map((c) => (
-                <option key={c} value={c} />
+                <option key={c} value={c}>
+                  {c}
+                </option>
               ))}
-            </datalist>
+            </select>
           </label>
         </div>
         {props.item && unit !== props.item.unit && props.hasStock && (
           <p className="tiny over-text" style={{ margin: 0 }}>
             This item already has stock counted in {props.item.unit}. Changing the unit doesn’t convert existing quantities.
+          </p>
+        )}
+        {!categories.length && (
+          <p className="tiny muted" style={{ margin: 0 }}>
+            An admin sets the categories in Inventory → Admin → Categories.
           </p>
         )}
         <p className="tiny muted" style={{ margin: 0 }}>

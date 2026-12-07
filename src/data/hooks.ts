@@ -14,7 +14,7 @@ import type {
 } from '../lib/types';
 import type { OutboxRow } from './db';
 import type { InventoryData } from '../server/protocol';
-import type { ItemChange, StockEntry, StockLevels } from '../lib/types';
+import type { ItemChange, ItemMerge, StockEntry, StockItem, StockLevels } from '../lib/types';
 import { applyMovements, buildItems, markDeleted, movements } from '../lib/stock';
 
 function useKv<T>(key: string, fallback: T): T {
@@ -40,6 +40,7 @@ const EMPTY: never[] = [];
 export function useCatalogData(session: Session | null) {
   const baseCatalog = useKv<Sku[]>('catalog', EMPTY);
   const serverChanges = useKv<CatalogChange[]>('changes', EMPTY);
+  const changeHistory = useKv<CatalogChange[]>('changeHistory', EMPTY);
   const serverCustomPrices = useKv<CustomPriceLog[]>('customPrices', EMPTY);
   const packaging = useKv<PackagingOption[]>('packaging', EMPTY);
   const users = useKv<User[]>('users', EMPTY);
@@ -54,6 +55,7 @@ export function useCatalogData(session: Session | null) {
     const localCustom: CustomPriceLog[] = [];
     const userPatches = new Map<string, Partial<User['permissions']> & { active?: boolean }>();
     const byId = new Map(baseCatalog.map((s) => [s.id, s]));
+    const changeEdits = new Map<string, Pick<CatalogChange, 'name' | 'weightG' | 'mrp' | 'category'>>();
 
     for (const { op } of outbox) {
       const who = { by: user?.id ?? '', byName: user?.name ?? '', privileged: !!user?.permissions.editCatalog };
@@ -64,6 +66,11 @@ export function useCatalogData(session: Session | null) {
       } else if (op.type === 'changePrice') {
         const sku = byId.get(op.skuId);
         local.push({ ...base, id: op.id, type: 'price', skuId: op.skuId, name: sku?.name ?? '', weightG: sku?.weightG ?? 0, category: sku?.category ?? '', mrp: op.mrp, oldMrp: sku?.mrp ?? 0 });
+      } else if (op.type === 'editProduct') {
+        const sku = byId.get(op.skuId);
+        local.push({ ...base, id: op.id, type: 'edit', skuId: op.skuId, name: op.name, weightG: op.weightG, category: op.category, mrp: op.mrp, oldMrp: sku?.mrp ?? 0 });
+      } else if (op.type === 'editChange') {
+        changeEdits.set(op.changeId, { name: op.name, weightG: op.weightG, mrp: op.mrp, category: op.category });
       } else if (op.type === 'removeProduct') {
         removed.add(op.skuId);
       } else if (op.type === 'reviewChange') {
@@ -78,6 +85,7 @@ export function useCatalogData(session: Session | null) {
     const catalog = buildCatalog(baseCatalog, local).filter((s) => !removed.has(s.id));
     const changes = [...serverChanges, ...local]
       .filter((c) => !reviewed.has(c.id) && !removed.has(c.skuId))
+      .map((c) => (changeEdits.has(c.id) ? { ...c, ...changeEdits.get(c.id) } : c))
       .sort((a, b) => b.at.localeCompare(a.at));
     const customPrices = [...localCustom.reverse(), ...serverCustomPrices];
     const mergedUsers = users.map((u) => {
@@ -86,8 +94,8 @@ export function useCatalogData(session: Session | null) {
       const { active, ...perms } = p;
       return { ...u, active: active ?? u.active, permissions: { ...u.permissions, ...perms } };
     });
-    return { catalog, changes, customPrices, packaging, users: mergedUsers, appSettings, pendingOps: outbox.length };
-  }, [session, baseCatalog, serverChanges, serverCustomPrices, packaging, users, appSettings, outbox]);
+    return { catalog, changes, changeHistory, customPrices, packaging, users: mergedUsers, appSettings, pendingOps: outbox.length };
+  }, [session, baseCatalog, serverChanges, changeHistory, serverCustomPrices, packaging, users, appSettings, outbox]);
 }
 
 export function useSyncState(): SyncState {
@@ -111,39 +119,81 @@ export function useOnline(): boolean {
   return online;
 }
 
-const EMPTY_INVENTORY: InventoryData = { warehouses: [], items: [], recipes: [], stock: {}, entries: [], itemChanges: [] };
+const EMPTY_INVENTORY: InventoryData = {
+  warehouses: [],
+  items: [],
+  recipes: [],
+  stock: {},
+  entries: [],
+  categories: [],
+  itemChanges: [],
+  merges: [],
+  itemHistory: [],
+  mergeHistory: [],
+};
 
 /** Inventory from the last sync with this device's unsent entries and edits laid on top. */
 export function useInventoryData(session: Session | null) {
-  const base = useKv<InventoryData | null>('inventory', null) ?? EMPTY_INVENTORY;
+  const stored = useKv<InventoryData | null>('inventory', null);
   const outbox = useOutbox();
   return useMemo(() => {
+    // Older saved data may lack the newer lists.
+    const base: InventoryData = { ...EMPTY_INVENTORY, ...(stored ?? {}) };
     const user = session?.user;
+    const who = { by: user?.id ?? '', byName: user?.name ?? '' };
+    const privileged = !!user?.permissions.editStockItems;
     const localEntries: StockEntry[] = [];
     const localChanges: ItemChange[] = [];
     const reviewed = new Set<string>();
     const known = new Map(base.entries.map((e) => [e.id, e]));
+    let categories = base.categories;
+    const localMerges: ItemMerge[] = [];
+    const reviewedMerges = new Set<string>();
+    const change = (id: string, at: string, type: 'add' | 'edit', item: { itemId: string; name: string; unit: StockItem['unit']; category: string }): ItemChange => {
+      const current = base.items.find((i) => i.id === item.itemId);
+      return {
+        id, type, ...item, oldName: current?.name ?? '', oldUnit: current?.unit ?? '', oldCategory: current?.category ?? '',
+        at, ...who, privileged, status: 'pending', reviewedBy: '', reviewedAt: '',
+      };
+    };
+    const deletion = (original: StockEntry, id: string, at: string, description = ''): StockEntry => {
+      const del: StockEntry = { ...original, id, type: 'deletion', at, date: at.slice(0, 10), ...who, description, deletes: original.id };
+      delete del.deletedBy;
+      return del;
+    };
+
     for (const { op } of outbox) {
       if (op.type === 'addEntry') {
-        const e = { ...op.entry, by: user?.id ?? '', byName: user?.name ?? '' };
+        const e = { ...op.entry, ...who };
+        if (e.replaces && known.has(e.replaces)) {
+          const del = deletion(known.get(e.replaces)!, `${e.id}-del`, op.at, 'Edited');
+          localEntries.push(del);
+          known.set(del.id, del);
+        }
+        (e.newItems ?? []).forEach((n, i) => localChanges.push(change(`${e.id}-item${i}`, op.at, 'add', n)));
         localEntries.push(e);
         known.set(e.id, e);
       } else if (op.type === 'deleteEntry') {
         const original = known.get(op.entryId);
         if (!original) continue;
-        const del: StockEntry = { ...original, id: op.deletionId, type: 'deletion', at: op.at, date: op.at.slice(0, 10), by: user?.id ?? '', byName: user?.name ?? '', description: '', deletes: original.id };
-        delete del.deletedBy;
+        const del = deletion(original, op.deletionId, op.at);
         localEntries.push(del);
         known.set(del.id, del);
       } else if (op.type === 'saveItem') {
-        const current = base.items.find((i) => i.id === op.itemId);
-        localChanges.push({
-          id: op.id, type: op.isNew ? 'add' : 'edit', itemId: op.itemId, name: op.name, unit: op.unit, category: op.category,
-          oldName: current?.name ?? '', oldUnit: current?.unit ?? '', oldCategory: current?.category ?? '',
-          at: op.at, by: user?.id ?? '', byName: user?.name ?? '', status: 'pending', reviewedBy: '', reviewedAt: '',
-        });
+        localChanges.push(change(op.id, op.at, op.isNew ? 'add' : 'edit', op));
       } else if (op.type === 'reviewItemChange') {
         reviewed.add(op.changeId);
+      } else if (op.type === 'saveCategories') {
+        categories = op.names;
+      } else if (op.type === 'requestMerge') {
+        const name = (id: string) => base.items.find((i) => i.id === id)?.name ?? id;
+        const sourceIds = op.sourceIds.filter((x) => x !== op.targetId);
+        localMerges.push({
+          id: op.mergeId, targetId: op.targetId, targetName: name(op.targetId), sourceIds, sourceNames: sourceIds.map(name),
+          at: op.at, ...who, status: 'pending', reviewedBy: '', reviewedAt: '',
+        });
+      } else if (op.type === 'reviewMerge') {
+        reviewedMerges.add(op.mergeId);
       }
     }
 
@@ -154,7 +204,8 @@ export function useInventoryData(session: Session | null) {
     const entries = markDeleted([...localEntries.reverse(), ...base.entries]);
     const items = buildItems(base.items, localChanges);
     const itemChanges = [...localChanges, ...base.itemChanges].filter((c) => !reviewed.has(c.id));
+    const merges = [...localMerges, ...base.merges].filter((m) => !reviewedMerges.has(m.id));
     const pendingEntryIds = new Set(localEntries.map((e) => e.id));
-    return { ...base, stock, entries, items, itemChanges, pendingEntryIds };
-  }, [base, outbox, session]);
+    return { ...base, stock, entries, items, itemChanges, merges, categories, pendingEntryIds };
+  }, [stored, outbox, session]);
 }

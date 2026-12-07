@@ -63,6 +63,33 @@ export interface StockItem {
   category: string;
   /** Added or edited in the app and not yet approved into the master sheet. */
   pendingMaster: boolean;
+  /** Added by someone without "edit stock items" rights: shown highlighted until approved. */
+  unapproved: boolean;
+  /** A Sales product listed in Inventory (edited from Sales, not here). */
+  fromProduct: boolean;
+}
+
+/** A new stock item recorded with a stock-inward entry; created only when the entry is saved. */
+export interface NewItemSpec {
+  itemId: Id;
+  name: string;
+  unit: Unit;
+  category: string;
+}
+
+/** Two or more items combined into one. Applied only once approved. */
+export interface ItemMerge {
+  id: Id;
+  targetId: Id;
+  targetName: string;
+  sourceIds: Id[];
+  sourceNames: string[];
+  at: string;
+  by: Id;
+  byName: string;
+  status: 'pending' | 'approved' | 'rejected';
+  reviewedBy: string;
+  reviewedAt: string;
 }
 
 export interface RecipeInput {
@@ -108,6 +135,12 @@ export interface StockEntry {
   outwardType: OutwardType | '';
   /** Outward only (YYYY-MM-DD). */
   dispatchDate: string;
+  /** Inward only: when the goods actually arrived (YYYY-MM-DD). The entry date is always the day it was recorded. */
+  arrivalDate?: string;
+  /** This entry corrects an earlier one, which is deleted when this is saved. */
+  replaces?: Id;
+  /** Items first recorded with this entry. */
+  newItems?: NewItemSpec[];
   description: string;
   /** Items received, sent, moved, or produced (manufacture). */
   lines: EntryLine[];
@@ -135,6 +168,8 @@ export interface ItemChange {
   at: string;
   by: Id;
   byName: string;
+  /** Made by someone with "edit stock items" rights. */
+  privileged: boolean;
   status: 'pending' | 'approved' | 'rejected';
   reviewedBy: string;
   reviewedAt: string;
@@ -155,40 +190,57 @@ export interface ProductLine {
   qty: number;
   /** List price when the line was added (kept in step with the catalog while drafting). */
   mrp: number;
-  /** Price for this quote only, set with the "custom price" checkbox. */
+  /** Price for this quote only, set with "Edit price". */
   customPrice: number | null;
 }
 
 export interface PackagingLine {
+  id: Id;
   /** null when the price was typed directly rather than picked from the sheet. */
   packagingId: Id | null;
   name: string;
   price: number;
+  qty: number;
 }
 
 export interface AddOn {
   id: Id;
   name: string;
   price: number;
+  qty: number;
 }
 
 export type Section = 'products' | 'packaging' | 'addOns' | 'shipping';
 export type SectionFlags = Record<Section, boolean>;
 
-export interface QuoteSettings {
-  mandatoryBudget: boolean;
-  /** true (default): add-ons are discounted along with products. */
-  addOnsDiscounted: boolean;
+/** Settings that change the price itself. Frozen into a set when it's made. */
+export interface PricingRules {
+  /** Discount applies to packaging too (default on). */
+  discountPackaging: boolean;
+  /** Discount applies to add-ons too (default on). */
+  discountAddOns: boolean;
   /** GST % taken out of the price when excludeGst is on. */
   gstRate: number;
   excludeGst: boolean;
+}
+
+export interface QuoteSettings extends PricingRules {
+  mandatoryBudget: boolean;
   /** Append "+ shipping" when no shipping charge is entered. */
   plusShippingTag: boolean;
+  /** Master switch for item prices. Totals are always shown. */
   showPrices: boolean;
   priceVisible: SectionFlags;
+  /** Show each item's single-unit price column. */
+  showUnitPrice: boolean;
+  /** Show each item's total (rate × qty) column. */
+  showLineTotal: boolean;
   priceMode: 'mrp' | 'discounted';
+  /** Products are always shown; the rest can be hidden. */
   sectionVisible: SectionFlags;
   showHamperQty: boolean;
+  /** Show each set's own price and total. */
+  showSetPrices: boolean;
   showDate: boolean;
 }
 
@@ -201,18 +253,32 @@ export interface ClientDetails {
   notes: string;
 }
 
-export interface QuoteDraft {
+/** What goes into one hamper and how it's priced. */
+export interface HamperContents {
   lines: ProductLine[];
-  packaging: PackagingLine | null;
+  packaging: PackagingLine[];
   addOns: AddOn[];
   discountPct: number;
   /** Shipping per hamper, before its 5% GST. */
   shipping: number;
   hampers: number;
+}
+
+/** A hamper that's been finished and set aside, with its price fixed. */
+export interface HamperSet extends HamperContents {
+  id: Id;
+  name: string;
+  pricing: PricingRules;
+  perHamper: number;
+  total: number;
+}
+
+export interface QuoteDraft extends HamperContents {
   /** Target per-hamper budget, compared after discount. null = none. */
   budget: number | null;
   settings: QuoteSettings;
   client: ClientDetails;
+  sets: HamperSet[];
 }
 
 export interface QuoteEdit {
@@ -233,7 +299,7 @@ export interface Quote extends QuoteDraft {
   grandTotal: number;
 }
 
-export type ChangeType = 'add' | 'price';
+export type ChangeType = 'add' | 'price' | 'edit';
 export type ChangeStatus = 'pending' | 'approved' | 'rejected' | 'superseded' | 'withdrawn';
 
 /** A catalog change waiting to be written to the master sheet. */

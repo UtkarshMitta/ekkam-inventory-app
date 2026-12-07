@@ -172,3 +172,63 @@ export function timeAgo(iso: string | null): string {
   const d = Math.floor(s / 86400);
   return d === 1 ? 'yesterday' : `${d} days ago`;
 }
+
+/** A "⋯" button that opens a short list of actions, so risky ones aren't one tap away. */
+export function MoreMenu(props: { label: string; items: { label: string; onClick: () => void; danger?: boolean }[] }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent | TouchEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener('mousedown', close);
+    document.addEventListener('touchstart', close);
+    return () => {
+      document.removeEventListener('mousedown', close);
+      document.removeEventListener('touchstart', close);
+    };
+  }, [open]);
+  if (!props.items.length) return null;
+  return (
+    <div className="more" ref={ref}>
+      <button className="btn ghost icon more-btn" aria-label={props.label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+        ⋯
+      </button>
+      {open && (
+        <div className="more-menu" role="menu">
+          {props.items.map((it) => (
+            <button
+              key={it.label}
+              role="menuitem"
+              className={it.danger ? 'danger' : ''}
+              onClick={() => {
+                setOpen(false);
+                it.onClick();
+              }}
+            >
+              {it.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** "Are you sure?" before anything that removes or deletes. */
+export function Confirm(props: { title: string; children: ReactNode; confirmLabel: string; onConfirm: () => void; onClose: () => void }) {
+  return (
+    <Modal title={props.title} onClose={props.onClose}>
+      <div className="small">{props.children}</div>
+      <div className="actions">
+        <button className="btn" onClick={props.onClose}>
+          Cancel
+        </button>
+        <button className="btn primary danger-fill" onClick={props.onConfirm}>
+          {props.confirmLabel}
+        </button>
+      </div>
+    </Modal>
+  );
+}

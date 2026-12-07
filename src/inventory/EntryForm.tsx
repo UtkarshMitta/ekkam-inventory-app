@@ -4,13 +4,12 @@ import { uid } from '../lib/defaults';
 import { compatibleUnits, formatQty, makeLine, OUTWARD_TYPES, scaleRecipe, today, validateEntry } from '../lib/stock';
 import type { EntryType, OutwardType, Recipe, StockEntry, StockItem, StockLevels, Unit, User, Warehouse } from '../lib/types';
 import { NumberInput, useToast } from '../ui/ui';
-import { ItemModal } from './ItemModal';
 import { warehouseScope } from './StockView';
 import { ItemPicker, LinesEditor, newDraftLine, toDraftLines, toEntryLines, type DraftLine } from './LinesEditor';
 
 type FormType = Exclude<EntryType, 'deletion'>;
 
-const TYPES: { type: FormType; title: string; desc: string }[] = [
+export const ENTRY_TYPES: { type: FormType; title: string; desc: string }[] = [
   { type: 'inward', title: 'Stock inward', desc: 'Purchases and goods received' },
   { type: 'manufacture', title: 'Manufacturing', desc: 'Raw materials → finished goods' },
   { type: 'outward', title: 'Stock outward', desc: 'Sales, expiry, sampling' },
@@ -21,7 +20,9 @@ interface Form {
   type: FormType;
   warehouseId: string;
   toWarehouseId: string;
-  date: string;
+  /** Inward: when the goods arrived. */
+  arrivalDate: string;
+  /** Outward: when the goods left. */
   dispatchDate: string;
   party: string;
   outwardType: OutwardType | '';
@@ -40,7 +41,7 @@ const blank = (type: FormType, warehouseId: string): Form => ({
   type,
   warehouseId,
   toWarehouseId: '',
-  date: today(),
+  arrivalDate: today(),
   dispatchDate: today(),
   party: '',
   outwardType: '',
@@ -53,26 +54,50 @@ const blank = (type: FormType, warehouseId: string): Form => ({
   fromRecipe: false,
 });
 
+/** An existing entry loaded into the form for correcting. */
+const fromEntry = (e: StockEntry): Form => ({
+  ...blank(e.type as FormType, e.warehouseId),
+  toWarehouseId: e.toWarehouseId,
+  arrivalDate: e.arrivalDate || e.date,
+  dispatchDate: e.dispatchDate || today(),
+  party: e.party,
+  outwardType: e.outwardType,
+  description: e.description,
+  lines: e.type === 'manufacture' ? [newDraftLine()] : toDraftLines(e.lines),
+  outputItemId: e.type === 'manufacture' ? e.lines[0]?.itemId ?? null : null,
+  outputQty: e.type === 'manufacture' ? e.lines[0]?.qty ?? null : null,
+  outputUnit: e.type === 'manufacture' ? e.lines[0]?.unit ?? 'units' : 'units',
+  inputs: e.type === 'manufacture' ? toDraftLines(e.inputs) : [newDraftLine()],
+});
+
+const prettyDate = (d: string) => new Date(d + 'T00:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+
 export function EntryForm(props: {
   user: User;
   warehouses: Warehouse[];
   items: StockItem[];
   recipes: Recipe[];
+  categories: string[];
   stock: StockLevels;
   /** Warehouse picked on the Stock screen, used as the default when it's one of theirs. */
   preferredWarehouse: string;
+  /** An entry being corrected. Saving deletes it on the record and saves this version. */
+  editing?: StockEntry | null;
   onSaved: () => void;
+  onCancelEdit?: () => void;
 }) {
   const toast = useToast();
   const own = props.warehouses.filter((w) => props.user.permissions.warehouses.includes(w.id));
   const defaultWh = own.some((w) => w.id === props.preferredWarehouse) ? props.preferredWarehouse : own[0]?.id ?? '';
-  const [form, setForm] = useState<Form>(() => blank('inward', defaultWh));
+  const [form, setForm] = useState<Form>(() => (props.editing ? fromEntry(props.editing) : blank('inward', defaultWh)));
   const [error, setError] = useState('');
-  const [newItem, setNewItem] = useState<{ name: string; target: 'lines' | 'inputs' | 'output' } | null>(null);
   const byId = useMemo(() => new Map(props.items.map((i) => [i.id, i])), [props.items]);
   const recipe = form.outputItemId ? props.recipes.find((r) => r.outputItemId === form.outputItemId) ?? null : null;
   const output = form.outputItemId ? byId.get(form.outputItemId) ?? null : null;
-  const canAddItems = props.user.permissions.editStockItems;
+
+  useEffect(() => {
+    if (props.editing) setForm(fromEntry(props.editing));
+  }, [props.editing]);
 
   const set = (patch: Partial<Form>) => {
     setError('');
@@ -103,18 +128,25 @@ export function EntryForm(props: {
   // Transfers: you can send from your warehouse, or record goods arriving into it from another.
   const sources = form.type === 'transfer' ? props.warehouses : own;
 
-  const build = (): StockEntry => {
-    const lines =
-      form.type === 'manufacture'
-        ? output && form.outputQty
-          ? [makeLine(output, form.outputQty, compatibleUnits(output.unit).includes(form.outputUnit) ? form.outputUnit : output.unit)]
-          : []
-        : toEntryLines(form.lines, byId);
-    return {
+  const build = (): { entry: StockEntry; problem: string | null } => {
+    const main = toEntryLines(form.lines, byId);
+    const inputs = toEntryLines(form.inputs, byId);
+    let problem = form.type === 'manufacture' ? inputs.problem : main.problem;
+    let lines = main.lines;
+    if (form.type === 'manufacture') {
+      lines = [];
+      if (output && form.outputQty) {
+        if (!compatibleUnits(output.unit).includes(form.outputUnit)) problem ??= `${output.name} is counted in ${output.unit}`;
+        else lines = [makeLine(output, form.outputQty, form.outputUnit)];
+      }
+    }
+    const at = new Date().toISOString();
+    const entry: StockEntry = {
       id: uid('e-'),
       type: form.type,
-      at: new Date().toISOString(),
-      date: form.date,
+      at,
+      // The entry date is always the day it's recorded.
+      date: today(),
       by: props.user.id,
       byName: props.user.name,
       warehouseId: form.warehouseId,
@@ -122,22 +154,27 @@ export function EntryForm(props: {
       party: form.type === 'inward' || form.type === 'outward' ? form.party.trim() : '',
       outwardType: form.type === 'outward' ? form.outwardType : '',
       dispatchDate: form.type === 'outward' ? form.dispatchDate : '',
+      arrivalDate: form.type === 'inward' ? form.arrivalDate : undefined,
       description: form.description.trim(),
       lines,
-      inputs: form.type === 'manufacture' ? toEntryLines(form.inputs, byId) : [],
+      inputs: form.type === 'manufacture' ? inputs.lines : [],
       deletes: '',
+      newItems: form.type === 'inward' && main.newItems.length ? main.newItems : undefined,
+      replaces: props.editing?.id,
     };
+    return { entry, problem };
   };
 
   const save = async () => {
-    const entry = build();
-    const problem = validateEntry(entry);
-    if (problem) return setError(problem);
+    const { entry, problem } = build();
+    const issue = problem ?? validateEntry(entry);
+    if (issue) return setError(issue);
+    if (form.type === 'inward' && entry.newItems?.some((n) => props.categories.length && !n.category)) return setError('Choose a category for each new item');
     if (form.type === 'transfer' && !own.some((w) => w.id === entry.warehouseId || w.id === entry.toWarehouseId)) {
       return setError('One of the two warehouses has to be yours');
     }
     await enqueue({ type: 'addEntry', id: uid('op-'), at: entry.at, entry });
-    toast(`${TYPES.find((t) => t.type === form.type)!.title} saved`);
+    toast(props.editing ? 'Entry corrected' : `${ENTRY_TYPES.find((t) => t.type === form.type)!.title} saved`);
     setForm(blank(form.type, form.warehouseId));
     props.onSaved();
   };
@@ -146,16 +183,30 @@ export function EntryForm(props: {
 
   return (
     <>
-      <section className="card">
-        <div className="type-cards">
-          {TYPES.map((t) => (
-            <button key={t.type} className={`type-card ${form.type === t.type ? 'on' : ''}`} onClick={() => setForm(blank(t.type, form.warehouseId && own.some((w) => w.id === form.warehouseId) ? form.warehouseId : defaultWh))}>
-              <span className="t">{t.title}</span>
-              <span className="d">{t.desc}</span>
-            </button>
-          ))}
+      {props.editing ? (
+        <div className="banner info">
+          Correcting an entry from {prettyDate(props.editing.date)}. Saving keeps the old one in History, marked as edited.
+          <span className="spacer" />
+          <button className="btn small" onClick={props.onCancelEdit}>
+            Cancel
+          </button>
         </div>
-      </section>
+      ) : (
+        <section className="card">
+          <div className="type-cards">
+            {ENTRY_TYPES.map((t) => (
+              <button
+                key={t.type}
+                className={`type-card ${form.type === t.type ? 'on' : ''}`}
+                onClick={() => setForm(blank(t.type, form.warehouseId && own.some((w) => w.id === form.warehouseId) ? form.warehouseId : defaultWh))}
+              >
+                <span className="t">{t.title}</span>
+                <span className="d">{t.desc}</span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
 
       <section className="card grid">
         <div className={half}>
@@ -182,25 +233,24 @@ export function EntryForm(props: {
               </select>
             </label>
           ) : (
-            <label className="field">
-              {form.type === 'outward' ? 'Date of entry' : 'Date'}
-              <input type="date" value={form.date} max={today()} onChange={(e) => set({ date: e.target.value || today() })} />
-            </label>
+            <div className="field">
+              Date of entry
+              <div className="fixed-date">{prettyDate(today())}</div>
+            </div>
           )}
         </div>
 
-        {form.type === 'transfer' && (
-          <label className="field">
-            Date
-            <input type="date" value={form.date} max={today()} onChange={(e) => set({ date: e.target.value || today() })} />
-          </label>
-        )}
-
         {form.type === 'inward' && (
-          <label className="field">
-            Supplier / source *
-            <input type="text" value={form.party} placeholder="Who it came from" onChange={(e) => set({ party: e.target.value })} />
-          </label>
+          <div className={half}>
+            <label className="field">
+              Supplier / source *
+              <input type="text" value={form.party} placeholder="Who it came from" onChange={(e) => set({ party: e.target.value })} />
+            </label>
+            <label className="field">
+              Date goods arrived
+              <input type="date" value={form.arrivalDate} max={today()} onChange={(e) => set({ arrivalDate: e.target.value || today() })} />
+            </label>
+          </div>
         )}
 
         {form.type === 'outward' && (
@@ -211,7 +261,7 @@ export function EntryForm(props: {
                 <input type="text" value={form.party} placeholder="Client name from the invoice" onChange={(e) => set({ party: e.target.value })} />
               </label>
               <label className="field">
-                Date of dispatch *
+                Date goods left *
                 <input type="date" value={form.dispatchDate} onChange={(e) => set({ dispatchDate: e.target.value })} />
               </label>
             </div>
@@ -238,7 +288,6 @@ export function EntryForm(props: {
                   value={output}
                   aria-label="Product made"
                   placeholder="Finished product"
-                  onNewItem={canAddItems ? (name) => setNewItem({ name, target: 'output' }) : undefined}
                   onChange={(it) => set({ outputItemId: it.id, outputUnit: it.unit, fromRecipe: false, inputs: [newDraftLine()] })}
                   onEnterChosen={() => {
                     const el = document.querySelector<HTMLInputElement>('input[aria-label="Quantity made"]');
@@ -256,9 +305,7 @@ export function EntryForm(props: {
               </div>
               {output && (
                 <p className="tiny muted" style={{ margin: '6px 0 0' }}>
-                  {recipe
-                    ? `Recipe: one batch makes ${formatQty(recipe.makes, output.unit)}.`
-                    : 'No fixed recipe for this product — add the materials used below.'}
+                  {recipe ? `Recipe: one batch makes ${formatQty(recipe.makes, output.unit)}.` : 'No fixed recipe for this product — add the materials used below.'}
                 </p>
               )}
             </div>
@@ -279,14 +326,7 @@ export function EntryForm(props: {
                   Filled from the recipe. Check the items and quantities and change anything that was different before saving.
                 </div>
               )}
-              <LinesEditor
-                lines={form.inputs}
-                items={props.items}
-                available={fromStock}
-                addLabel="Add material"
-                onNewItem={canAddItems ? (name) => setNewItem({ name, target: 'inputs' }) : undefined}
-                onChange={(inputs) => set({ inputs, fromRecipe: false })}
-              />
+              <LinesEditor lines={form.inputs} items={props.items} available={fromStock} addLabel="Add material" onChange={(inputs) => set({ inputs, fromRecipe: false })} />
             </div>
           </>
         ) : (
@@ -296,14 +336,23 @@ export function EntryForm(props: {
               lines={form.lines}
               items={props.items}
               available={form.type === 'inward' ? undefined : fromStock}
-              onNewItem={canAddItems ? (name) => setNewItem({ name, target: 'lines' }) : undefined}
+              allowNew={form.type === 'inward'}
+              categories={props.categories}
               onChange={(lines) => set({ lines })}
             />
+            {form.type === 'inward' && (
+              <p className="tiny muted" style={{ margin: '6px 0 0' }}>
+                New items are created when this entry is saved.{' '}
+                {props.user.permissions.editStockItems ? 'They go to the master sheet once approved.' : 'They show as unapproved until an admin approves them.'}
+              </p>
+            )}
           </div>
         )}
 
         <label className="field">
-          Description (optional)
+          <span>
+            Description <span className="optional">(optional)</span>
+          </span>
           <textarea
             rows={2}
             value={form.description}
@@ -314,34 +363,16 @@ export function EntryForm(props: {
 
         {error && <p className="error-text" style={{ margin: 0 }}>{error}</p>}
         <div className="row" style={{ justifyContent: 'flex-end' }}>
-          <button className="btn ghost" onClick={() => setForm(blank(form.type, form.warehouseId))}>
-            Clear
-          </button>
+          {!props.editing && (
+            <button className="btn ghost" onClick={() => setForm(blank(form.type, form.warehouseId))}>
+              Clear
+            </button>
+          )}
           <button className="btn primary" onClick={save}>
-            Save entry
+            {props.editing ? 'Save correction' : 'Save entry'}
           </button>
         </div>
       </section>
-
-      {newItem && (
-        <ItemModal
-          item={null}
-          initialName={newItem.name}
-          items={props.items}
-          hasStock={false}
-          onClose={() => setNewItem(null)}
-          onSaved={(item) => {
-            if (newItem.target === 'output') set({ outputItemId: item.id, outputUnit: item.unit });
-            else {
-              const key = newItem.target;
-              const rows = form[key];
-              const empty = rows.find((r) => !r.itemId);
-              const row = { ...(empty ?? newDraftLine()), itemId: item.id, unit: item.unit };
-              set({ [key]: empty ? rows.map((r) => (r === empty ? row : r)) : [...rows, row] } as Partial<Form>);
-            }
-          }}
-        />
-      )}
     </>
   );
 }

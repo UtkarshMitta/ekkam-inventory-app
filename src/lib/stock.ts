@@ -1,4 +1,4 @@
-import type { EntryLine, ItemChange, Recipe, StockEntry, StockItem, StockLevels, Unit } from './types';
+import type { EntryLine, ItemChange, ItemMerge, Recipe, StockEntry, StockItem, StockLevels, Unit } from './types';
 
 // ---------- units ----------
 
@@ -76,11 +76,48 @@ export function applyMovements(levels: StockLevels, list: Movement[]): StockLeve
   return levels;
 }
 
+/** Where merged items now live: old item → new item, with the factor to convert quantities. */
+export type Aliases = Map<string, { targetId: string; factor: number }>;
+
+/** Builds the alias map from approved merges (following chains, e.g. A → B → C). */
+export function mergeAliases(merges: ItemMerge[], units: Map<string, Unit>): Aliases {
+  const direct = new Map<string, string>();
+  for (const m of merges.filter((x) => x.status === 'approved').sort((a, b) => a.at.localeCompare(b.at))) {
+    for (const src of m.sourceIds) if (src !== m.targetId) direct.set(src, m.targetId);
+  }
+  const out: Aliases = new Map();
+  for (const src of direct.keys()) {
+    let target = direct.get(src)!;
+    for (let i = 0; i < 20 && direct.has(target); i++) target = direct.get(target)!;
+    const from = units.get(src);
+    const to = units.get(target);
+    let factor = 1;
+    if (from && to) {
+      try {
+        factor = convert(1, from, to);
+      } catch {
+        factor = 1;
+      }
+    }
+    out.set(src, { targetId: target, factor });
+  }
+  return out;
+}
+
+/** Moves quantities of merged-away items onto the item they were merged into. */
+export function applyAliases(list: Movement[], aliases?: Aliases): Movement[] {
+  if (!aliases?.size) return list;
+  return list.map((m) => {
+    const a = aliases.get(m.itemId);
+    return a ? { ...m, itemId: a.targetId, delta: round3(m.delta * a.factor) } : m;
+  });
+}
+
 /** Stock on hand from the full ledger of entries. */
-export function computeStock(entries: StockEntry[]): StockLevels {
+export function computeStock(entries: StockEntry[], aliases?: Aliases): StockLevels {
   const byId = new Map(entries.map((e) => [e.id, e]));
   const levels: StockLevels = {};
-  for (const e of entries) applyMovements(levels, movements(e, byId));
+  for (const e of entries) applyMovements(levels, applyAliases(movements(e, byId), aliases));
   return levels;
 }
 
@@ -139,6 +176,7 @@ export function validateEntry(e: StockEntry): string | null {
   switch (e.type) {
     case 'inward':
       if (!e.party.trim()) return 'Enter the supplier or source';
+      if (e.arrivalDate && !DATE.test(e.arrivalDate)) return 'Enter the date the goods arrived';
       if (!linesOk(e.lines)) return 'Add at least one item with a quantity';
       return null;
     case 'outward':
@@ -167,9 +205,26 @@ export function validateEntry(e: StockEntry): string | null {
 export function buildItems(master: StockItem[], changes: ItemChange[]): StockItem[] {
   const map = new Map(master.map((i) => [i.id, { ...i }]));
   for (const c of changes.filter((x) => x.status === 'pending').sort((a, b) => a.at.localeCompare(b.at))) {
-    map.set(c.itemId, { id: c.itemId, name: c.name, unit: c.unit, category: c.category, pendingMaster: true });
+    const was = map.get(c.itemId);
+    map.set(c.itemId, {
+      id: c.itemId,
+      name: c.name,
+      unit: c.unit,
+      category: c.category,
+      pendingMaster: true,
+      // A new item from someone without edit rights stays flagged until approved; an admin's edit clears it.
+      unapproved: c.type === 'add' ? !c.privileged : (was?.unapproved ?? false) && !c.privileged,
+      fromProduct: false,
+    });
   }
   return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** Marks entries that were later corrected (edited) or deleted. */
+export function markEdited(entries: StockEntry[]): Map<string, StockEntry> {
+  const out = new Map<string, StockEntry>();
+  for (const e of entries) if (e.replaces) out.set(e.replaces, e);
+  return out;
 }
 
 export const today = () => {

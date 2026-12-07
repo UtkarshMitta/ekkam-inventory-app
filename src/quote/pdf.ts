@@ -56,14 +56,8 @@ export async function quotePdf(v: QuoteView): Promise<Blob> {
   };
 
   doc.addImage(a.logo, 'PNG', W / 2 - 16, y, 32, 32, 'logo', 'FAST');
-  y += 36;
-  if (v.companyLine) {
-    font('normal', 9, MUTED);
-    doc.text(v.companyLine, W / 2, y, { align: 'center' });
-    y += 4;
-  }
+  y += 40;
 
-  y += 4;
   doc.setDrawColor(...LINE);
   doc.setLineWidth(0.3);
   doc.line(M, y, right, y);
@@ -99,49 +93,74 @@ export async function quotePdf(v: QuoteView): Promise<Blob> {
   }
   y = Math.max(ly, ry) + 6;
 
-  for (const s of v.sections) {
-    ensure(16);
-    font('bold', 9, GOLD_DARK);
-    doc.setCharSpace(0.8);
-    doc.text(s.title.toUpperCase(), M, y);
-    doc.setCharSpace(0);
-    y += 3;
-    doc.setDrawColor(...GOLD);
-    doc.setLineWidth(0.4);
-    doc.line(M, y, right, y);
-    y += 5.5;
-    for (const r of s.rows) {
-      const label = r.qty ? `${r.label}  × ${r.qty}` : r.label;
-      const lines = doc.splitTextToSize(label, right - M - 40) as string[];
-      ensure(lines.length * 5 + 3);
-      font('normal', 10.5);
-      doc.text(lines, M, y);
-      if (r.amount) doc.text(r.amount, right, y, { align: 'right' });
-      y += lines.length * 5 + 1;
-      doc.setDrawColor(...LINE);
-      doc.setLineWidth(0.15);
-      doc.setLineDashPattern([0.8, 0.8], 0);
-      doc.line(M, y - 2.6, right, y - 2.6);
-      doc.setLineDashPattern([], 0);
-      y += 2.5;
+  // Columns, right to left: amount, rate (price of one), qty.
+  const xAmount = right;
+  const xRate = v.columns.amount ? right - 32 : right;
+  const xQty = v.columns.rate ? xRate - 32 : xAmount - (v.columns.amount ? 32 : 0);
+  const labelWidth = (v.columns.qty ? xQty - 14 : v.columns.rate ? xRate - 30 : xAmount - 30) - M;
+
+  for (const h of v.hampers) {
+    if (h.title) {
+      ensure(22);
+      font('bold', 12, INK);
+      doc.text(h.title, M, y + 2);
+      y += 8;
     }
-    y += 3;
+    for (const s of h.sections) {
+      ensure(16);
+      font('bold', 9, GOLD_DARK);
+      doc.setCharSpace(0.8);
+      doc.text(s.title.toUpperCase(), M, y);
+      doc.setCharSpace(0);
+      font('normal', 8, MUTED);
+      if (v.columns.qty) doc.text('QTY', xQty, y, { align: 'right' });
+      if (v.columns.rate) doc.text('RATE', xRate, y, { align: 'right' });
+      if (v.columns.amount) doc.text('AMOUNT', xAmount, y, { align: 'right' });
+      y += 3;
+      doc.setDrawColor(...GOLD);
+      doc.setLineWidth(0.4);
+      doc.line(M, y, right, y);
+      y += 5.5;
+      for (const r of s.rows) {
+        const lines = doc.splitTextToSize(r.label, labelWidth) as string[];
+        ensure(lines.length * 5 + 3);
+        font('normal', 10.5);
+        doc.text(lines, M, y);
+        if (r.qty) doc.text(String(r.qty), xQty, y, { align: 'right' });
+        if (r.rate) doc.text(r.rate, xRate, y, { align: 'right' });
+        if (r.amount) doc.text(r.amount, xAmount, y, { align: 'right' });
+        y += lines.length * 5 + 1;
+        doc.setDrawColor(...LINE);
+        doc.setLineWidth(0.15);
+        doc.setLineDashPattern([0.8, 0.8], 0);
+        doc.line(M, y - 2.6, right, y - 2.6);
+        doc.setLineDashPattern([], 0);
+        y += 2.5;
+      }
+      y += 2;
+    }
+    for (const t of h.totals) {
+      ensure(7);
+      font('bold', 10.5, INK);
+      doc.text(t.label, right - 70, y, { align: 'right' });
+      doc.text(t.value, right, y, { align: 'right' });
+      y += 6;
+    }
+    y += 4;
   }
 
-  if (v.totals.length) {
+  {
     const h = v.totals.length * 7 + 6;
     ensure(h + 4);
-    y += 2;
     doc.setFillColor(...GOLD_SOFT);
     doc.roundedRect(M, y, right - M, h, 2, 2, 'F');
     let ty = y + 8;
-    v.totals.forEach((t, i) => {
-      const last = i === v.totals.length - 1;
-      font('bold', last ? 12 : 10.5, last ? GOLD_DARK : INK);
+    for (const t of v.totals) {
+      font('bold', 12, GOLD_DARK);
       doc.text(t.label, M + 5, ty);
       doc.text(t.value, right - 5, ty, { align: 'right' });
       ty += 7;
-    });
+    }
     y += h + 6;
   }
 

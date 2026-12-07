@@ -8,16 +8,22 @@ import {
   convert,
   entryWarehouses,
   markDeleted,
+  mergeAliases,
   parseUnit,
   validateEntry,
   ENTRY_LABELS,
   formatQty,
+  type Aliases,
 } from '../lib/stock';
-import type { EntryLine, ItemChange, Recipe, StockEntry, StockItem, User, Warehouse } from '../lib/types';
+import { skuLabel } from '../lib/defaults';
+import type { EntryLine, ItemChange, ItemMerge, Recipe, Sku, StockEntry, StockItem, User, Warehouse } from '../lib/types';
 import type { InventoryData, Op } from './protocol';
 import type { Row, TableStore } from './schema';
 
 const MAX_ENTRIES_PULLED = 1500;
+const MAX_HISTORY = 150;
+/** Sales products appear in Inventory under this ID prefix. */
+export const PRODUCT_PREFIX = 'sku:';
 
 export class InventoryError extends Error {}
 
@@ -26,6 +32,7 @@ const num = (v: unknown) => {
   const n = typeof v === 'number' ? v : parseFloat(str(v).replace(/[,\s]/g, ''));
   return Number.isFinite(n) ? n : 0;
 };
+const bool = (v: unknown) => v === true || /^(true|yes|y|1)$/i.test(str(v).trim());
 
 export function warehouses(db: TableStore): Warehouse[] {
   return db
@@ -65,24 +72,96 @@ const toItemChange = (r: Row): ItemChange => ({
   at: str(r.at),
   by: str(r.by),
   byName: str(r.byName),
+  // Rows written before this column existed came from people with edit rights.
+  privileged: r.privileged === '' || r.privileged == null ? true : bool(r.privileged),
   status: (str(r.status) || 'pending') as ItemChange['status'],
   reviewedBy: str(r.reviewedBy),
   reviewedAt: str(r.reviewedAt),
 });
 
+const toMerge = (r: Row): ItemMerge => ({
+  id: str(r.id),
+  targetId: str(r.targetId),
+  targetName: str(r.targetName),
+  sourceIds: str(r.sourceIds).split(',').map((x) => x.trim()).filter(Boolean),
+  sourceNames: str(r.sourceNames).split(' | ').filter(Boolean),
+  at: str(r.at),
+  by: str(r.by),
+  byName: str(r.byName),
+  status: (str(r.status) || 'pending') as ItemMerge['status'],
+  reviewedBy: str(r.reviewedBy),
+  reviewedAt: str(r.reviewedAt),
+});
+
+function sameFamily(a: string, b: string) {
+  try {
+    convert(1, a as never, b as never);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export class Inventory {
-  constructor(private db: TableStore) {}
+  constructor(
+    private db: TableStore,
+    /** Sales products, so anything sold can also be stocked. */
+    private products: () => Sku[] = () => [],
+  ) {}
 
   private itemChanges() {
     return this.db.all('itemChanges').map(toItemChange);
   }
 
-  items(): StockItem[] {
+  merges(): ItemMerge[] {
+    return this.db.all('merges').map(toMerge);
+  }
+
+  categories(): string[] {
+    return this.db
+      .all('categories')
+      .map((r) => str(r.name).trim())
+      .filter(Boolean);
+  }
+
+  /** Every item, including ones merged away (needed to read old entries). */
+  private allItems(): StockItem[] {
     const master = this.db
       .all('items')
       .filter((r) => str(r.id) && str(r.name))
-      .map((r): StockItem => ({ id: str(r.id), name: str(r.name).trim(), unit: parseUnit(r.unit), category: str(r.category).trim(), pendingMaster: false }));
-    return buildItems(master, this.itemChanges());
+      .map((r): StockItem => ({
+        id: str(r.id),
+        name: str(r.name).trim(),
+        unit: parseUnit(r.unit),
+        category: str(r.category).trim(),
+        pendingMaster: false,
+        unapproved: false,
+        fromProduct: false,
+      }));
+    const stock = buildItems(master, this.itemChanges());
+    const names = new Set(stock.map((i) => i.name.toLowerCase()));
+    const fromSales = this.products()
+      .map((s): StockItem => ({
+        id: PRODUCT_PREFIX + s.id,
+        name: skuLabel(s.name, s.weightG),
+        unit: 'units',
+        category: s.category || 'Finished goods',
+        pendingMaster: s.pendingMaster,
+        unapproved: s.unapproved,
+        fromProduct: true,
+      }))
+      // A stock item with the same name already covers it.
+      .filter((i) => !names.has(i.name.toLowerCase()));
+    return [...stock, ...fromSales].sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  aliases(all = this.allItems()): Aliases {
+    return mergeAliases(this.merges(), new Map(all.map((i) => [i.id, i.unit])));
+  }
+
+  /** Items people can pick: merged-away items are left out. */
+  items(all = this.allItems(), aliases = this.aliases(all)): StockItem[] {
+    return all.filter((i) => !aliases.has(i.id));
   }
 
   /** Recipes sheet: one row per ingredient, grouped by the product made. Matched to items by name. */
@@ -117,21 +196,30 @@ export class Inventory {
   pull(user: User): InventoryData {
     const all = warehouses(this.db);
     const visible = new Set(visibleWarehouses(user, all));
-    const items = this.items();
+    const everyItem = this.allItems();
+    const aliases = this.aliases(everyItem);
+    const items = this.items(everyItem, aliases);
     const entries = this.entries();
-    const stock = computeStock(entries);
+    const stock = computeStock(entries, aliases);
     for (const w of Object.keys(stock)) if (!visible.has(w)) delete stock[w];
     const shown = markDeleted(entries)
       .filter((e) => entryWarehouses(e).some((w) => visible.has(w)))
       .reverse()
       .slice(0, MAX_ENTRIES_PULLED);
+    const approver = user.permissions.approveMaster;
+    const changes = approver ? this.itemChanges() : [];
+    const merges = approver ? this.merges() : [];
     return {
       warehouses: all,
       items,
       recipes: this.recipes(items),
       stock,
       entries: shown,
-      itemChanges: user.permissions.approveMaster ? this.itemChanges().filter((c) => c.status === 'pending') : [],
+      categories: this.categories(),
+      itemChanges: changes.filter((c) => c.status === 'pending'),
+      merges: merges.filter((m) => m.status === 'pending'),
+      itemHistory: changes.filter((c) => c.status !== 'pending').sort((a, b) => b.reviewedAt.localeCompare(a.reviewedAt)).slice(0, MAX_HISTORY),
+      mergeHistory: merges.filter((m) => m.status !== 'pending').sort((a, b) => b.reviewedAt.localeCompare(a.reviewedAt)).slice(0, MAX_HISTORY),
     };
   }
 
@@ -144,7 +232,8 @@ export class Inventory {
       case 'addEntry': {
         require(p.inventory, 'use inventory');
         const raw = op.entry;
-        if (this.db.all('entries').some((r) => str(r.id) === raw.id)) return; // already received
+        const existing = this.entries();
+        if (existing.some((e) => e.id === raw.id)) return; // already received
         if (raw.type === 'deletion') throw new InventoryError('Use delete for that');
         const all = warehouses(this.db);
         const allowed = new Set(p.warehouses);
@@ -153,13 +242,37 @@ export class Inventory {
         // Transfers: you need to be assigned to the warehouse it leaves from or the one it arrives at.
         const ok = raw.type === 'transfer' ? whs.some((w) => allowed.has(w)) : allowed.has(raw.warehouseId);
         require(ok, 'make entries for that warehouse');
-        const items = new Map(this.items().map((i) => [i.id, i]));
+
+        // Correcting an earlier entry: it's deleted (on the record) and replaced by this one.
+        let original: StockEntry | undefined;
+        if (raw.replaces) {
+          original = existing.find((e) => e.id === raw.replaces);
+          if (!original || original.type === 'deletion') throw new InventoryError('The entry being edited no longer exists');
+          if (existing.some((e) => e.type === 'deletion' && e.deletes === original!.id)) throw new InventoryError('That entry was already deleted or edited');
+          require(original.by === user.id || p.deleteOthersEntries, "edit other people's entries");
+        }
+
+        // New items typed in with this entry. They only come into being now that the entry is saved.
+        const known = this.allItems();
+        const newItems = raw.type === 'inward' ? raw.newItems ?? [] : [];
+        const categories = this.categories();
+        const created: StockItem[] = [];
+        for (const spec of newItems) {
+          const name = str(spec.name).trim();
+          if (!name) throw new InventoryError('New items need a name');
+          if ([...known, ...created].some((i) => i.name.toLowerCase() === name.toLowerCase())) throw new InventoryError(`${name} already exists — pick it from the list`);
+          if (categories.length && spec.category && !categories.includes(spec.category)) throw new InventoryError(`Unknown category: ${spec.category}`);
+          created.push({ id: spec.itemId, name, unit: parseUnit(spec.unit), category: str(spec.category), pendingMaster: true, unapproved: !p.editStockItems, fromProduct: false });
+        }
+
+        const items = new Map([...this.items(known), ...created].map((i) => [i.id, i]));
         const fix = (lines: EntryLine[]) =>
           (lines ?? []).map((l) => {
             const item = items.get(l.itemId);
             if (!item) throw new InventoryError(`Unknown item: ${l.itemName || l.itemId}`);
             const qty = num(l.qty);
-            const unit = sameFamily(parseUnit(l.unit), item.unit) ? parseUnit(l.unit) : item.unit;
+            const unit = parseUnit(l.unit);
+            if (!sameFamily(unit, item.unit)) throw new InventoryError(`${item.name} is counted in ${item.unit}, so it can’t be entered in ${unit}`);
             return { itemId: item.id, itemName: item.name, qty, unit, baseQty: convert(qty, unit, item.unit) };
           });
         const entry: StockEntry = {
@@ -169,10 +282,18 @@ export class Inventory {
           lines: fix(raw.lines),
           inputs: raw.type === 'manufacture' ? fix(raw.inputs) : [],
           deletes: '',
+          newItems: created.length ? newItems : undefined,
         };
         delete entry.deletedBy;
         const problem = validateEntry(entry);
         if (problem) throw new InventoryError(problem);
+
+        created.forEach((item, i) =>
+          this.db.append('itemChanges', this.itemChangeRow(user, `${raw.id}-item${i}`, op.at, 'add', item, undefined)),
+        );
+        if (original) {
+          this.db.append('entries', this.entryRow({ ...original, id: `${raw.id}-del`, type: 'deletion', at: op.at, date: op.at.slice(0, 10), by: user.id, byName: user.name, description: 'Edited', deletes: original.id }, all));
+        }
         this.db.append('entries', this.entryRow(entry, all));
         return;
       }
@@ -204,29 +325,17 @@ export class Inventory {
         if (this.itemChanges().some((c) => c.id === op.id)) return;
         const name = str(op.name).trim();
         if (!name) throw new InventoryError('Item name is required');
-        const items = this.items();
+        if (op.itemId.startsWith(PRODUCT_PREFIX)) throw new InventoryError('Sales products are edited in Sales → Admin → Products');
+        const items = this.allItems();
         const clash = items.find((i) => i.name.toLowerCase() === name.toLowerCase() && i.id !== op.itemId);
         if (clash) throw new InventoryError(`${name} already exists`);
+        const categories = this.categories();
+        if (categories.length && op.category && !categories.includes(op.category)) throw new InventoryError(`Unknown category: ${op.category}`);
         const current = items.find((i) => i.id === op.itemId);
         if (!op.isNew && !current) throw new InventoryError('Item not found');
         if (op.isNew && current) return;
-        this.db.append('itemChanges', {
-          id: op.id,
-          type: op.isNew ? 'add' : 'edit',
-          itemId: op.itemId,
-          name,
-          unit: parseUnit(op.unit),
-          category: str(op.category).trim(),
-          oldName: current?.name ?? '',
-          oldUnit: current?.unit ?? '',
-          oldCategory: current?.category ?? '',
-          at: op.at,
-          by: user.id,
-          byName: user.name,
-          status: 'pending',
-          reviewedBy: '',
-          reviewedAt: '',
-        });
+        const item: StockItem = { id: op.itemId, name, unit: parseUnit(op.unit), category: str(op.category).trim(), pendingMaster: true, unapproved: false, fromProduct: false };
+        this.db.append('itemChanges', this.itemChangeRow(user, op.id, op.at, op.isNew ? 'add' : 'edit', item, current));
         return;
       }
       case 'reviewItemChange': {
@@ -237,7 +346,7 @@ export class Inventory {
         const reviewed = { reviewedBy: user.name, reviewedAt: now };
         if (op.decision === 'reject') {
           if (change.type === 'add' && this.entries().some((e) => [...e.lines, ...e.inputs].some((l) => l.itemId === change.itemId))) {
-            throw new InventoryError(`${change.name} already has stock entries, so it can’t be rejected. Edit it instead.`);
+            throw new InventoryError(`${change.name} already has stock entries, so it can’t be rejected. Edit it, or merge it into the right item.`);
           }
           this.db.update('itemChanges', change.id, { status: 'rejected', ...reviewed });
           return;
@@ -254,7 +363,74 @@ export class Inventory {
         }
         return;
       }
+      case 'saveCategories': {
+        require(p.approveMaster, 'manage categories');
+        const names = [...new Set(op.names.map((n) => str(n).trim()).filter(Boolean))];
+        this.db.replaceAll('categories', names.map((name, i) => ({ id: `c${i + 1}`, name })));
+        return;
+      }
+      case 'requestMerge': {
+        require(p.approveMaster, 'merge items');
+        if (this.merges().some((m) => m.id === op.mergeId)) return;
+        const items = this.items();
+        const target = items.find((i) => i.id === op.targetId);
+        const sources = op.sourceIds.filter((id) => id !== op.targetId).map((id) => items.find((i) => i.id === id));
+        if (!target) throw new InventoryError('Choose the item to keep');
+        if (!sources.length || sources.some((s) => !s)) throw new InventoryError('Choose at least one other item to merge into it');
+        for (const s of sources) {
+          if (!sameFamily(s!.unit, target.unit)) throw new InventoryError(`${s!.name} is counted in ${s!.unit} and ${target.name} in ${target.unit}, so they can’t be merged`);
+        }
+        this.db.append('merges', {
+          id: op.mergeId,
+          targetId: target.id,
+          targetName: target.name,
+          sourceIds: sources.map((s) => s!.id).join(','),
+          sourceNames: sources.map((s) => s!.name).join(' | '),
+          at: op.at,
+          by: user.id,
+          byName: user.name,
+          status: 'pending',
+          reviewedBy: '',
+          reviewedAt: '',
+        });
+        return;
+      }
+      case 'reviewMerge': {
+        require(p.approveMaster, 'approve merges');
+        const merge = this.merges().find((m) => m.id === op.mergeId);
+        if (!merge) throw new InventoryError('Merge not found');
+        if (merge.status !== 'pending') return;
+        if (op.decision === 'approve') {
+          const live = new Set(this.items().map((i) => i.id));
+          if (!live.has(merge.targetId) || merge.sourceIds.some((id) => !live.has(id))) {
+            throw new InventoryError('One of these items has changed since the merge was set up. Reject it and set it up again.');
+          }
+        }
+        this.db.update('merges', merge.id, { status: op.decision === 'approve' ? 'approved' : 'rejected', reviewedBy: user.name, reviewedAt: now });
+        return;
+      }
     }
+  }
+
+  private itemChangeRow(user: User, id: string, at: string, type: 'add' | 'edit', item: StockItem, current: StockItem | undefined): Row {
+    return {
+      id,
+      type,
+      itemId: item.id,
+      name: item.name,
+      unit: item.unit,
+      category: item.category,
+      oldName: current?.name ?? '',
+      oldUnit: current?.unit ?? '',
+      oldCategory: current?.category ?? '',
+      at,
+      by: user.id,
+      byName: user.name,
+      privileged: user.permissions.editStockItems,
+      status: 'pending',
+      reviewedBy: '',
+      reviewedAt: '',
+    };
   }
 
   private entryRow(e: StockEntry, all: Warehouse[]): Row {
@@ -266,14 +442,14 @@ export class Inventory {
         : e.type === 'transfer'
           ? `${lines(e.lines)} → ${name(e.toWarehouseId)}`
           : e.type === 'deletion'
-            ? `Cancels entry ${e.deletes}: ${lines(e.lines)}`
+            ? `${e.description === 'Edited' ? 'Edited' : 'Cancels'} entry ${e.deletes}: ${lines(e.lines)}`
             : `${ENTRY_LABELS[e.type]}: ${lines(e.lines)}`;
     return {
       id: e.id,
       type: e.type === 'outward' && e.outwardType ? `outward (${e.outwardType})` : e.type,
-      date: e.date,
+      date: e.arrivalDate || e.date,
       warehouse: name(e.warehouseId),
-      summary: e.description ? `${summary} — ${e.description}` : summary,
+      summary: e.description && e.type !== 'deletion' ? `${summary} — ${e.description}` : summary,
       party: e.party,
       byName: e.byName,
       at: e.at,
@@ -282,13 +458,3 @@ export class Inventory {
     };
   }
 }
-
-function sameFamily(a: string, b: string) {
-  try {
-    convert(1, a as never, b as never);
-    return true;
-  } catch {
-    return false;
-  }
-}
-

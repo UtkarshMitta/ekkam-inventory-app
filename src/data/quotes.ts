@@ -1,6 +1,6 @@
 import { db } from './db';
 import { enqueue } from './sync';
-import { calculate } from '../lib/pricing';
+import { calculate, hasContents, quoteTotal } from '../lib/pricing';
 import { uid } from '../lib/defaults';
 import type { Quote, QuoteDraft, User } from '../lib/types';
 
@@ -14,6 +14,8 @@ function quoteNumber(d: Date) {
 export async function saveQuote(draft: QuoteDraft, user: User, editing: Quote | null): Promise<Quote> {
   const now = new Date();
   const t = calculate(draft);
+  const grandTotal = quoteTotal(draft);
+  const perHamper = hasContents(draft) ? t.perHamper : draft.sets[0]?.perHamper ?? 0;
   const snapshot: QuoteDraft = structuredClone(draft);
   const quote: Quote = editing
     ? {
@@ -21,8 +23,8 @@ export async function saveQuote(draft: QuoteDraft, user: User, editing: Quote | 
         ...snapshot,
         updatedAt: now.toISOString(),
         edits: [...editing.edits, { at: now.toISOString(), by: user.id, byName: user.name }],
-        perHamper: t.perHamper,
-        grandTotal: t.grandTotal,
+        perHamper,
+        grandTotal,
       }
     : {
         ...snapshot,
@@ -33,8 +35,8 @@ export async function saveQuote(draft: QuoteDraft, user: User, editing: Quote | 
         createdByName: user.name,
         updatedAt: now.toISOString(),
         edits: [],
-        perHamper: t.perHamper,
-        grandTotal: t.grandTotal,
+        perHamper,
+        grandTotal,
       };
 
   await db.quotes.put(quote);
@@ -42,11 +44,11 @@ export async function saveQuote(draft: QuoteDraft, user: User, editing: Quote | 
 
   // Every custom price goes to the admin log, once per line and price.
   const client = [draft.client.name, draft.client.company, draft.client.phone].filter(Boolean).join(' · ');
-  for (const l of draft.lines) {
+  for (const l of [...draft.lines, ...draft.sets.flatMap((x) => x.lines)]) {
     if (l.customPrice == null) continue;
     const id = `cp-${quote.id}-${l.id}-${l.customPrice}`;
     if (await db.outbox.where('id').equals(id).count()) continue;
-    if (editing?.lines.some((x) => x.id === l.id && x.customPrice === l.customPrice)) continue;
+    if ([...editing?.lines ?? [], ...(editing?.sets ?? []).flatMap((x) => x.lines)].some((x) => x.id === l.id && x.customPrice === l.customPrice)) continue;
     await enqueue({
       type: 'logCustomPrice',
       id,

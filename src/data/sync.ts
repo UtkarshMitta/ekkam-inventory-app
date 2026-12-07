@@ -133,6 +133,7 @@ async function doSync() {
       await setKv('packaging', p.packaging);
       await setKv('appSettings', p.settings);
       await setKv('changes', p.changes);
+      await setKv('changeHistory', p.changeHistory);
       await setKv('customPrices', p.customPrices);
       await setKv('users', p.users);
       await setKv('inventory', p.inventory);

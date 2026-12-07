@@ -54,7 +54,7 @@ function toUser(r: Row, allWarehouses: Warehouse[]): User {
 
 const toChange = (r: Row): CatalogChange => ({
   id: str(r.id),
-  type: str(r.type) === 'add' ? 'add' : 'price',
+  type: (['add', 'edit'].includes(str(r.type)) ? str(r.type) : 'price') as CatalogChange['type'],
   skuId: str(r.skuId),
   name: str(r.name),
   weightG: num(r.weightG),
@@ -146,6 +146,10 @@ export class Server {
 
   // ---- reads ----
 
+  private inventory() {
+    return new Inventory(this.db, () => this.catalog());
+  }
+
   private changes(): CatalogChange[] {
     return this.db.all('changes').map(toChange);
   }
@@ -191,6 +195,12 @@ export class Server {
       settings: this.settings(),
       quotes,
       changes: p.approveMaster ? this.changes().filter((c) => c.status === 'pending') : [],
+      changeHistory: p.approveMaster
+        ? this.changes()
+            .filter((c) => c.status === 'approved' || c.status === 'rejected')
+            .sort((a, b) => b.reviewedAt.localeCompare(a.reviewedAt))
+            .slice(0, 150)
+        : [],
       customPrices: p.viewCustomPrices
         ? this.db
             .all('customPrices')
@@ -212,7 +222,7 @@ export class Server {
             .sort((a, b) => b.at.localeCompare(a.at))
         : [],
       users: p.manageUsers ? this.users().map((u) => u.user) : [],
-      inventory: p.inventory || p.manageUsers ? new Inventory(this.db).pull(user) : null,
+      inventory: p.inventory || p.manageUsers ? this.inventory().pull(user) : null,
       serverTime: this.env.now(),
     };
   }
@@ -248,7 +258,10 @@ export class Server {
       case 'deleteEntry':
       case 'saveItem':
       case 'reviewItemChange':
-        new Inventory(this.db).apply(user, op, this.env.now());
+      case 'saveCategories':
+      case 'requestMerge':
+      case 'reviewMerge':
+        this.inventory().apply(user, op, this.env.now());
         return;
       case 'addProduct': {
         if (this.has('changes', op.id)) return; // already received
@@ -344,6 +357,39 @@ export class Server {
         }
         return;
       }
+      case 'editProduct': {
+        this.require(p.editCatalog, 'edit products');
+        if (this.has('changes', op.id)) return;
+        const sku = this.catalog().find((x) => x.id === op.skuId);
+        if (!sku) throw new ApiError('That product no longer exists');
+        const name = str(op.name).trim();
+        if (!name) throw new ApiError('Product name is required');
+        if (!(num(op.mrp) > 0)) throw new ApiError('MRP must be more than 0');
+        const dup = this.catalog().find((x) => x.id !== sku.id && x.name.toLowerCase() === name.toLowerCase() && x.weightG === num(op.weightG));
+        if (dup) throw new ApiError(`${name} ${op.weightG}g already exists`);
+        this.db.append('changes', this.changeRow(user, op.id, op.at, {
+          type: 'edit',
+          skuId: sku.id,
+          name,
+          weightG: num(op.weightG),
+          category: str(op.category).trim(),
+          mrp: num(op.mrp),
+          oldMrp: sku.mrp,
+        }));
+        return;
+      }
+      case 'editChange': {
+        // An approver tidies up someone's new product or price before approving it.
+        this.require(p.approveMaster, 'edit changes');
+        const change = this.changes().find((c) => c.id === op.changeId);
+        if (!change) throw new ApiError('Change not found');
+        if (change.status !== 'pending') throw new ApiError('That change has already been reviewed');
+        const name = str(op.name).trim();
+        if (!name) throw new ApiError('Product name is required');
+        if (!(num(op.mrp) > 0)) throw new ApiError('MRP must be more than 0');
+        this.db.update('changes', change.id, { name, weightG: num(op.weightG), mrp: num(op.mrp), category: str(op.category).trim() });
+        return;
+      }
       case 'reviewChange': {
         this.require(p.approveMaster, 'approve changes');
         const change = this.changes().find((c) => c.id === op.changeId);
@@ -369,10 +415,14 @@ export class Server {
           }
         } else {
           if (!inMaster) throw new ApiError('Approve the new product itself first');
-          this.db.update('products', change.skuId, { mrp: change.mrp });
-          // Older pending price changes to the same item are now out of date.
+          this.db.update(
+            'products',
+            change.skuId,
+            change.type === 'edit' ? { name: change.name, weightG: change.weightG, mrp: change.mrp, category: change.category } : { mrp: change.mrp },
+          );
+          // Older pending changes to the same item are now out of date.
           for (const c of this.changes()) {
-            if (c.status === 'pending' && c.type === 'price' && c.skuId === change.skuId && c.at < change.at) {
+            if (c.status === 'pending' && c.type !== 'add' && c.skuId === change.skuId && c.at < change.at) {
               this.db.update('changes', c.id, { status: 'superseded', ...reviewed });
             }
           }

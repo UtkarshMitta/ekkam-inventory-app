@@ -3,7 +3,7 @@ import { enqueue } from '../data/sync';
 import { uid } from '../lib/defaults';
 import { ENTRY_LABELS, OUTWARD_TYPES, entryWarehouses, formatQty } from '../lib/stock';
 import type { EntryLine, StockEntry, User, Warehouse } from '../lib/types';
-import { Modal, useToast } from '../ui/ui';
+import { Confirm, MoreMenu, useToast } from '../ui/ui';
 import { warehouseScope } from './StockView';
 
 const fmtDate = (d: string) =>
@@ -11,7 +11,7 @@ const fmtDate = (d: string) =>
 const lines = (ls: EntryLine[]) => ls.map((l) => `${l.itemName} ${formatQty(l.qty, l.unit)}`).join(', ');
 
 /** Inventory History: every stock entry, with deletions shown as their own entries. */
-export function InventoryHistory(props: { user: User; warehouses: Warehouse[]; entries: StockEntry[]; pendingIds: Set<string> }) {
+export function InventoryHistory(props: { user: User; warehouses: Warehouse[]; entries: StockEntry[]; pendingIds: Set<string>; onEdit: (e: StockEntry) => void }) {
   const toast = useToast();
   const { visible } = warehouseScope(props.user, props.warehouses);
   const [type, setType] = useState<'all' | StockEntry['type']>('all');
@@ -42,7 +42,7 @@ export function InventoryHistory(props: { user: User; warehouses: Warehouse[]; e
     });
   }, [props.entries, type, wh, by, range, q]);
 
-  const canDelete = (e: StockEntry) =>
+  const canChange = (e: StockEntry) =>
     e.type !== 'deletion' && !e.deletedBy && (e.by === props.user.id || props.user.permissions.deleteOthersEntries);
 
   return (
@@ -103,16 +103,20 @@ export function InventoryHistory(props: { user: User; warehouses: Warehouse[]; e
               <span className="tiny muted">{fmtDate(e.date)}</span>
               {props.pendingIds.has(e.id) && <span className="badge pending">not synced</span>}
               <span className="spacer" />
-              {canDelete(e) && (
-                <button className="btn ghost small danger" onClick={() => setConfirm(e)}>
-                  Delete
-                </button>
+              {canChange(e) && (
+                <MoreMenu
+                  label="More for this entry"
+                  items={[
+                    { label: 'Edit', onClick: () => props.onEdit(e) },
+                    { label: 'Delete…', danger: true, onClick: () => setConfirm(e) },
+                  ]}
+                />
               )}
             </div>
             <div className="body">
               {e.type === 'deletion' ? (
                 <>
-                  Cancelled {original ? ENTRY_LABELS[original.type].toLowerCase() : 'an entry'} from {fmtDate(original?.date ?? '')}: {lines(e.lines)}
+                  {e.description === 'Edited' ? 'Edited' : 'Cancelled'} {original ? ENTRY_LABELS[original.type].toLowerCase() : 'an entry'} from {fmtDate(original?.date ?? '')}: {lines(e.lines)}
                   {e.inputs.length > 0 && ` (made from ${lines(e.inputs)})`}
                 </>
               ) : e.type === 'manufacture' ? (
@@ -130,40 +134,34 @@ export function InventoryHistory(props: { user: User; warehouses: Warehouse[]; e
                 </>
               )}
             </div>
-            {e.description && <div className="small muted">{e.description}</div>}
+            {e.description && e.type !== 'deletion' && <div className="small muted">{e.description}</div>}
             <div className="tiny muted" style={{ marginTop: 2 }}>
               By {e.byName} · recorded {new Date(e.at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}
-              {e.type === 'outward' && e.dispatchDate && ` · dispatched ${fmtDate(e.dispatchDate)}`}
-              {deleted && ` · deleted by ${deleted.byName} on ${fmtDate(deleted.date)}`}
+              {e.type === 'outward' && e.dispatchDate && ` · left ${fmtDate(e.dispatchDate)}`}
+              {e.type === 'inward' && e.arrivalDate && e.arrivalDate !== e.date && ` · arrived ${fmtDate(e.arrivalDate)}`}
+              {e.replaces && ' · corrected version'}
+              {deleted && ` · ${deleted.description === 'Edited' ? 'edited' : 'deleted'} by ${deleted.byName} on ${fmtDate(deleted.date)}`}
             </div>
           </div>
         );
       })}
 
       {confirm && (
-        <Modal title="Delete this entry?" onClose={() => setConfirm(null)}>
-          <p className="small">
-            {ENTRY_LABELS[confirm.type]} on {fmtDate(confirm.date)}: {lines(confirm.lines)}
+        <Confirm
+          title="Delete this entry?"
+          confirmLabel="Yes, delete"
+          onClose={() => setConfirm(null)}
+          onConfirm={async () => {
+            await enqueue({ type: 'deleteEntry', id: uid('op-'), at: new Date().toISOString(), entryId: confirm.id, deletionId: uid('e-') });
+            setConfirm(null);
+            toast('Entry deleted');
+          }}
+        >
+          <p>
+            {ENTRY_LABELS[confirm.type]} on {fmtDate(confirm.arrivalDate || confirm.date)}: {lines(confirm.lines)}
           </p>
-          <p className="small muted">
-            Its stock change is reversed. The entry stays in History marked as deleted, with a separate deletion entry under your name.
-          </p>
-          <div className="actions">
-            <button className="btn" onClick={() => setConfirm(null)}>
-              Cancel
-            </button>
-            <button
-              className="btn primary"
-              onClick={async () => {
-                await enqueue({ type: 'deleteEntry', id: uid('op-'), at: new Date().toISOString(), entryId: confirm.id, deletionId: uid('e-') });
-                setConfirm(null);
-                toast('Entry deleted');
-              }}
-            >
-              Delete entry
-            </button>
-          </div>
-        </Modal>
+          <p className="muted">Its stock change is reversed. The entry stays in History marked as deleted. Are you sure?</p>
+        </Confirm>
       )}
     </section>
   );

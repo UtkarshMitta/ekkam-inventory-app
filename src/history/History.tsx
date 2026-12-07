@@ -10,7 +10,9 @@ export function History(props: { user: User; pendingQuoteIds: Set<string>; onOpe
   const quotes = useMemo(() => loaded ?? [], [loaded]);
   const [q, setQ] = useState('');
   const [by, setBy] = useState('all');
-  const [range, setRange] = useState<'all' | '7' | '30' | '90'>('all');
+  const [range, setRange] = useState<'all' | '7' | '30' | '90' | 'custom'>('all');
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
   const seeAll = props.user.permissions.viewAllQuotes;
 
   const creators = useMemo(() => {
@@ -21,11 +23,14 @@ export function History(props: { user: User; pendingQuoteIds: Set<string>; onOpe
 
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
-    const since = range === 'all' ? 0 : Date.now() - Number(range) * 86400_000;
+    const since = range === 'all' ? 0 : range === 'custom' ? (from ? new Date(from + 'T00:00:00').getTime() : 0) : Date.now() - Number(range) * 86400_000;
+    const until = range === 'custom' && to ? new Date(to + 'T23:59:59.999').getTime() : Infinity;
     return quotes.filter((x) => {
       if (!seeAll && x.createdBy !== props.user.id) return false;
       if (by !== 'all' && x.createdBy !== by) return false;
-      if (since && new Date(x.createdAt).getTime() < since) return false;
+      const created = new Date(x.createdAt).getTime();
+      if (since && created < since) return false;
+      if (created > until) return false;
       if (!needle) return true;
       const c = x.client;
       return [x.number, c.name, c.company, c.phone, c.email, x.createdByName, ...x.lines.map((l) => l.name)]
@@ -33,7 +38,7 @@ export function History(props: { user: User; pendingQuoteIds: Set<string>; onOpe
         .toLowerCase()
         .includes(needle);
     });
-  }, [quotes, q, by, range, seeAll, props.user.id]);
+  }, [quotes, q, by, range, from, to, seeAll, props.user.id]);
 
   return (
     <section className="card">
@@ -58,8 +63,21 @@ export function History(props: { user: User; pendingQuoteIds: Set<string>; onOpe
           <option value="7">Last 7 days</option>
           <option value="30">Last 30 days</option>
           <option value="90">Last 90 days</option>
+          <option value="custom">Custom dates…</option>
         </select>
       </div>
+      {range === 'custom' && (
+        <div className="grid grid-2" style={{ marginBottom: 6 }}>
+          <label className="field">
+            From
+            <input type="date" value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} />
+          </label>
+          <label className="field">
+            To
+            <input type="date" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} />
+          </label>
+        </div>
+      )}
       {loaded && filtered.length === 0 && <div className="empty">{quotes.length ? 'No quotes match.' : 'No quotes yet.'}</div>}
       {filtered.map((x) => {
         const c = x.client;

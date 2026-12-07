@@ -3,6 +3,7 @@ import type {
   CatalogChange,
   CustomPriceLog,
   ItemChange,
+  ItemMerge,
   PackagingOption,
   Permissions,
   Quote,
@@ -29,12 +30,17 @@ export type Op =
     }
   | { type: 'saveQuote'; id: string; at: string; quote: Quote }
   | { type: 'reviewChange'; id: string; at: string; changeId: string; decision: 'approve' | 'reject' }
+  | { type: 'editProduct'; id: string; at: string; skuId: string; name: string; weightG: number; mrp: number; category: string }
+  | { type: 'editChange'; id: string; at: string; changeId: string; name: string; weightG: number; mrp: number; category: string }
   | { type: 'updateUser'; id: string; at: string; userId: string; patch: Partial<Permissions> & { active?: boolean } }
   // Inventory
   | { type: 'addEntry'; id: string; at: string; entry: StockEntry }
   | { type: 'deleteEntry'; id: string; at: string; entryId: string; deletionId: string }
   | { type: 'saveItem'; id: string; at: string; itemId: string; name: string; unit: Unit; category: string; isNew: boolean }
-  | { type: 'reviewItemChange'; id: string; at: string; changeId: string; decision: 'approve' | 'reject' };
+  | { type: 'reviewItemChange'; id: string; at: string; changeId: string; decision: 'approve' | 'reject' }
+  | { type: 'saveCategories'; id: string; at: string; names: string[] }
+  | { type: 'requestMerge'; id: string; at: string; mergeId: string; targetId: string; sourceIds: string[] }
+  | { type: 'reviewMerge'; id: string; at: string; mergeId: string; decision: 'approve' | 'reject' };
 
 export type Request =
   | { action: 'users' }
@@ -55,6 +61,8 @@ export interface PullResponse {
   quotes: Quote[];
   /** Changes waiting for review (only for users who can approve). */
   changes: CatalogChange[];
+  /** Recently approved or rejected changes (only for users who can approve). */
+  changeHistory: CatalogChange[];
   /** Custom price log (only for users allowed to see it). */
   customPrices: CustomPriceLog[];
   /** All users with permissions (only for user managers). */
@@ -71,8 +79,15 @@ export interface InventoryData {
   stock: StockLevels;
   /** Newest entries first, deletions included. */
   entries: StockEntry[];
+  /** Categories set by admins; the only ones items can use. */
+  categories: string[];
   /** Item changes waiting for the master sheet (only for users who can approve). */
   itemChanges: ItemChange[];
+  /** Item merges waiting for approval (only for users who can approve). */
+  merges: ItemMerge[];
+  /** Recently reviewed item changes and merges (only for users who can approve). */
+  itemHistory: ItemChange[];
+  mergeHistory: ItemMerge[];
 }
 
 export interface OpResult {

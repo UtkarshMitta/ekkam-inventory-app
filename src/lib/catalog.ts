@@ -22,6 +22,11 @@ export function buildCatalog(base: Sku[], changes: CatalogChange[]): Sku[] {
     } else {
       const sku = map.get(c.skuId);
       if (!sku) continue;
+      if (c.type === 'edit') {
+        sku.name = c.name;
+        sku.weightG = c.weightG;
+        sku.category = c.category;
+      }
       sku.mrp = c.mrp;
       sku.pendingMaster = true;
       // Latest change decides: an admin re-pricing an item clears the flag.

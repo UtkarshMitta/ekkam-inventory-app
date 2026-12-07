@@ -8,26 +8,35 @@ import { Calculator } from './calc/Calculator';
 import { QuoteScreen } from './quote/QuoteScreen';
 import { History } from './history/History';
 import { Admin, adminTabs } from './admin/Admin';
-import { emptyDraft, uid } from './lib/defaults';
+import { emptyDraft, normalizeDraft, uid } from './lib/defaults';
 import type { Quote, QuoteDraft } from './lib/types';
 import { Modal, timeAgo, useToast } from './ui/ui';
 import type { Session } from './data/sync';
-import { ALL, StockView, warehouseScope } from './inventory/StockView';
+import { StockView, warehouseScope } from './inventory/StockView';
 import { EntryForm } from './inventory/EntryForm';
 import { InventoryHistory } from './inventory/InventoryHistory';
-import type { Permissions } from './lib/types';
+import type { Permissions, StockEntry } from './lib/types';
+import { useEnterMovesToNextField, useInstallPrompt } from './ui/appHooks';
 
-type Tab = 'calc' | 'history' | 'stock' | 'entry' | 'invHistory' | 'admin';
+type Tab = 'calc' | 'history' | 'salesAdmin' | 'stock' | 'entry' | 'invHistory' | 'invAdmin';
 type Segment = 'sales' | 'inventory';
-const SEGMENT_OF: Partial<Record<Tab, Segment>> = { calc: 'sales', history: 'sales', stock: 'inventory', entry: 'inventory', invHistory: 'inventory' };
+const SEGMENT_OF: Record<Tab, Segment> = {
+  calc: 'sales',
+  history: 'sales',
+  salesAdmin: 'sales',
+  stock: 'inventory',
+  entry: 'inventory',
+  invHistory: 'inventory',
+  invAdmin: 'inventory',
+};
 const SEGMENT_KEY = 'ekkam.segment';
-const WAREHOUSE_KEY = 'ekkam.warehouse';
+const WAREHOUSES_KEY = 'ekkam.warehouses';
 
 function startTab(p: Permissions): Tab {
   const last = localStorage.getItem(SEGMENT_KEY);
   if (p.inventory && (last === 'inventory' || !p.sales)) return 'stock';
   if (p.sales) return 'calc';
-  return 'admin';
+  return adminTabs(p, 'sales').length ? 'salesAdmin' : 'invAdmin';
 }
 type View = { tab: Tab; quote: Quote | null };
 
@@ -41,17 +50,21 @@ export function App() {
 }
 
 /** The quote fields that make up a draft. */
-const toDraft = (q: Quote): QuoteDraft => ({
-  lines: q.lines,
-  packaging: q.packaging,
-  addOns: q.addOns,
-  discountPct: q.discountPct,
-  shipping: q.shipping,
-  hampers: q.hampers,
-  budget: q.budget,
-  settings: q.settings,
-  client: q.client,
-});
+const toDraft = (q: Quote): QuoteDraft => {
+  const d = normalizeDraft(structuredClone(q));
+  return {
+    lines: d.lines,
+    packaging: d.packaging,
+    addOns: d.addOns,
+    discountPct: d.discountPct,
+    shipping: d.shipping,
+    hampers: d.hampers,
+    budget: d.budget,
+    settings: d.settings,
+    client: d.client,
+    sets: d.sets,
+  };
+};
 
 function Main({ session }: { session: Session }) {
   const user = session.user;
@@ -62,30 +75,41 @@ function Main({ session }: { session: Session }) {
   const toast = useToast();
   const p = user.permissions;
   const [view, setView] = useState<View>(() => ({ tab: startTab(p), quote: null }));
-  const segment: Segment = SEGMENT_OF[view.tab] ?? (localStorage.getItem(SEGMENT_KEY) === 'inventory' ? 'inventory' : 'sales');
+  const segment: Segment = SEGMENT_OF[view.tab];
   const go = (tab: Tab) => {
-    const seg = SEGMENT_OF[tab];
-    if (seg) localStorage.setItem(SEGMENT_KEY, seg);
+    localStorage.setItem(SEGMENT_KEY, SEGMENT_OF[tab]);
     setView({ tab, quote: null });
     window.scrollTo(0, 0);
   };
+  const install = useInstallPrompt();
+  useEnterMovesToNextField();
 
-  // Warehouse shown on the Stock screen: last choice if still allowed, else their own, else all.
+  // Warehouses shown on the Stock screen: last choice if still allowed, else their own, else all they can see.
   const scope = warehouseScope(user, inv.warehouses);
-  const [warehousePick, setWarehousePick] = useState(() => localStorage.getItem(WAREHOUSE_KEY) ?? '');
-  const warehouse =
-    (warehousePick === ALL && scope.showAll) || scope.visible.some((w) => w.id === warehousePick)
-      ? warehousePick
-      : scope.own.find((w) => scope.visible.includes(w))?.id ?? (scope.showAll ? ALL : scope.visible[0]?.id ?? '');
-  const pickWarehouse = (w: string) => {
-    localStorage.setItem(WAREHOUSE_KEY, w);
-    setWarehousePick(w);
+  const [warehousePick, setWarehousePick] = useState<string[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem(WAREHOUSES_KEY) ?? '[]');
+    } catch {
+      return [];
+    }
+  });
+  const allowedPick = warehousePick.filter((id) => scope.visible.some((w) => w.id === id));
+  const ownVisible = scope.own.filter((w) => scope.visible.includes(w)).map((w) => w.id);
+  const selectedWarehouses = allowedPick.length ? allowedPick : ownVisible.length ? ownVisible : scope.visible.map((w) => w.id);
+  const pickWarehouses = (ids: string[]) => {
+    localStorage.setItem(WAREHOUSES_KEY, JSON.stringify(ids));
+    setWarehousePick(ids);
   };
+  const [editingEntry, setEditingEntry] = useState<StockEntry | null>(null);
 
   // If permissions change on sync, don't leave them on a screen they can no longer use.
   useEffect(() => {
-    const seg = SEGMENT_OF[view.tab];
-    if ((seg === 'sales' && !p.sales) || (seg === 'inventory' && !p.inventory)) setView({ tab: startTab(p), quote: null });
+    const t = view.tab;
+    const blocked =
+      (t === 'salesAdmin' && !adminTabs(p, 'sales').length) ||
+      (t === 'invAdmin' && !adminTabs(p, 'inventory').length) ||
+      (t !== 'salesAdmin' && t !== 'invAdmin' && ((SEGMENT_OF[t] === 'sales' && !p.sales) || (SEGMENT_OF[t] === 'inventory' && !p.inventory)));
+    if (blocked) setView({ tab: startTab(p), quote: null });
   }, [p, view.tab]);
   const [draft, setDraftState] = useState<QuoteDraft | null>(null);
   const [editing, setEditing] = useState<Quote | null>(null);
@@ -100,7 +124,7 @@ function Main({ session }: { session: Session }) {
   useEffect(() => {
     void (async () => {
       const saved = await getKv<{ draft: QuoteDraft; editing: Quote | null }>('draft');
-      setDraftState(saved?.draft ?? emptyDraft(data.appSettings.gstRate));
+      setDraftState(saved?.draft ? normalizeDraft(saved.draft) : emptyDraft(data.appSettings.gstRate));
       setEditing(saved?.editing ?? null);
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -135,15 +159,18 @@ function Main({ session }: { session: Session }) {
     [outbox],
   );
 
-  const tabs = adminTabs(user.permissions);
-  const reviewCount = p.approveMaster ? data.changes.length + inv.itemChanges.length : 0;
+  const salesAdmin = adminTabs(p, 'sales').length > 0;
+  const invAdmin = adminTabs(p, 'inventory').length > 0;
+  const salesReview = p.approveMaster ? data.changes.length : 0;
+  const invReview = p.approveMaster ? inv.itemChanges.length + inv.merges.length : 0;
+  const bothSegments = (p.sales || salesAdmin) && (p.inventory || invAdmin);
   const stale = sync$.lastSync && Date.now() - new Date(sync$.lastSync).getTime() > STALE_DAYS * 86400_000;
   const offline = sync$.status === 'offline';
 
   if (!draft) return null;
 
   return (
-    <>
+    <div className={bothSegments ? 'has-bottom-nav' : ''}>
       <header className="topbar">
         <div className="topbar-inner">
           <div className="brand">
@@ -168,44 +195,53 @@ function Main({ session }: { session: Session }) {
           </button>
         </div>
         <nav className="tabs">
-          {p.sales && p.inventory && (
-            <div className="seg segment-switch">
-              <button className={segment === 'sales' ? 'on' : ''} onClick={() => go('calc')}>
-                Sales
-              </button>
-              <button className={segment === 'inventory' ? 'on' : ''} onClick={() => go('stock')}>
-                Inventory
-              </button>
-            </div>
-          )}
-          {segment === 'sales' && p.sales && (
+          {segment === 'sales' ? (
             <>
-              <button className={`tab ${view.tab === 'calc' && !view.quote ? 'active' : ''}`} onClick={() => go('calc')}>
-                Calculator
-              </button>
-              <button className={`tab ${view.tab === 'history' ? 'active' : ''}`} onClick={() => go('history')}>
-                History
-              </button>
+              {p.sales && (
+                <>
+                  <button className={`tab ${view.tab === 'calc' && !view.quote ? 'active' : ''}`} onClick={() => go('calc')}>
+                    Calculator
+                  </button>
+                  <button className={`tab ${view.tab === 'history' ? 'active' : ''}`} onClick={() => go('history')}>
+                    History
+                  </button>
+                </>
+              )}
+              {salesAdmin && (
+                <button className={`tab ${view.tab === 'salesAdmin' ? 'active' : ''}`} onClick={() => go('salesAdmin')}>
+                  Admin
+                  {salesReview > 0 && <span className="count">{salesReview}</span>}
+                </button>
+              )}
             </>
-          )}
-          {segment === 'inventory' && p.inventory && (
+          ) : (
             <>
-              <button className={`tab ${view.tab === 'stock' ? 'active' : ''}`} onClick={() => go('stock')}>
-                Stock
-              </button>
-              <button className={`tab ${view.tab === 'entry' ? 'active' : ''}`} onClick={() => go('entry')}>
-                New entry
-              </button>
-              <button className={`tab ${view.tab === 'invHistory' ? 'active' : ''}`} onClick={() => go('invHistory')}>
-                History
-              </button>
+              {p.inventory && (
+                <>
+                  <button className={`tab ${view.tab === 'stock' ? 'active' : ''}`} onClick={() => go('stock')}>
+                    Stock
+                  </button>
+                  <button
+                    className={`tab ${view.tab === 'entry' ? 'active' : ''}`}
+                    onClick={() => {
+                      setEditingEntry(null);
+                      go('entry');
+                    }}
+                  >
+                    New entry
+                  </button>
+                  <button className={`tab ${view.tab === 'invHistory' ? 'active' : ''}`} onClick={() => go('invHistory')}>
+                    History
+                  </button>
+                </>
+              )}
+              {invAdmin && (
+                <button className={`tab ${view.tab === 'invAdmin' ? 'active' : ''}`} onClick={() => go('invAdmin')}>
+                  Admin
+                  {invReview > 0 && <span className="count">{invReview}</span>}
+                </button>
+              )}
             </>
-          )}
-          {tabs.length > 0 && (
-            <button className={`tab ${view.tab === 'admin' ? 'active' : ''}`} onClick={() => go('admin')}>
-              Admin
-              {reviewCount > 0 && <span className="count">{reviewCount}</span>}
-            </button>
           )}
         </nav>
       </header>
@@ -226,18 +262,25 @@ function Main({ session }: { session: Session }) {
             appSettings={data.appSettings}
             backLabel={view.tab === 'history' ? 'History' : 'Back to calculator'}
             onBack={() => setView({ tab: view.tab, quote: null })}
-            onEdit={
-              view.quote.createdBy === user.id || user.permissions.viewAllQuotes
-                ? () => load(structuredClone(toDraft(view.quote!)), view.quote)
-                : undefined
+            actions={
+              view.tab === 'history'
+                ? [
+                    ...(view.quote.createdBy === user.id || user.permissions.viewAllQuotes
+                      ? [{ label: 'Edit', onClick: () => load(toDraft(view.quote!), view.quote) }]
+                      : []),
+                    {
+                      label: 'Duplicate',
+                      onClick: () => {
+                        const d = toDraft(view.quote!);
+                        d.lines = d.lines.map((l) => ({ ...l, id: uid('l-') }));
+                        d.discountPct = Math.min(d.discountPct, user.permissions.maxDiscount);
+                        load(d, null);
+                        toast('Copied into a new quote');
+                      },
+                    },
+                  ]
+                : [{ label: 'New quote', onClick: () => newQuote() }]
             }
-            onDuplicate={() => {
-              const d = structuredClone(toDraft(view.quote!));
-              d.lines = d.lines.map((l) => ({ ...l, id: uid('l-') }));
-              d.discountPct = Math.min(d.discountPct, user.permissions.maxDiscount);
-              load(d, null);
-              toast('Copied into a new quote');
-            }}
           />
         ) : view.tab === 'calc' ? (
           <Calculator
@@ -259,28 +302,56 @@ function Main({ session }: { session: Session }) {
         ) : view.tab === 'history' ? (
           <History user={user} pendingQuoteIds={pendingQuoteIds} onOpen={(q) => setView({ tab: 'history', quote: q })} />
         ) : view.tab === 'stock' ? (
-          <StockView user={user} warehouses={inv.warehouses} items={inv.items} stock={inv.stock} warehouse={warehouse} onWarehouse={pickWarehouse} />
+          <StockView user={user} warehouses={inv.warehouses} items={inv.items} categories={inv.categories} stock={inv.stock} selected={selectedWarehouses} onSelect={pickWarehouses} />
         ) : view.tab === 'entry' ? (
           <EntryForm
             user={user}
             warehouses={inv.warehouses}
             items={inv.items}
             recipes={inv.recipes}
+            categories={inv.categories}
             stock={inv.stock}
-            preferredWarehouse={warehouse}
-            onSaved={() => window.scrollTo(0, 0)}
+            preferredWarehouse={selectedWarehouses.find((id) => p.warehouses.includes(id)) ?? ''}
+            editing={editingEntry}
+            onCancelEdit={() => {
+              setEditingEntry(null);
+              go('invHistory');
+            }}
+            onSaved={() => {
+              if (editingEntry) {
+                setEditingEntry(null);
+                go('invHistory');
+              } else window.scrollTo(0, 0);
+            }}
           />
         ) : view.tab === 'invHistory' ? (
-          <InventoryHistory user={user} warehouses={inv.warehouses} entries={inv.entries} pendingIds={inv.pendingEntryIds} />
-        ) : tabs.length > 0 ? (
+          <InventoryHistory
+            user={user}
+            warehouses={inv.warehouses}
+            entries={inv.entries}
+            pendingIds={inv.pendingEntryIds}
+            onEdit={(e) => {
+              setEditingEntry(e);
+              go('entry');
+            }}
+          />
+        ) : (view.tab === 'salesAdmin' && salesAdmin) || (view.tab === 'invAdmin' && invAdmin) ? (
           <Admin
+            segment={segment}
             user={user}
             changes={data.changes}
-            itemChanges={inv.itemChanges}
+            changeHistory={data.changeHistory}
             customPrices={data.customPrices}
             catalog={data.catalog}
             users={data.users}
             warehouses={inv.warehouses}
+            items={inv.items}
+            itemChanges={inv.itemChanges}
+            merges={inv.merges}
+            itemHistory={inv.itemHistory}
+            mergeHistory={inv.mergeHistory}
+            categories={inv.categories}
+            stock={inv.stock}
           />
         ) : (
           <section className="card">
@@ -309,12 +380,25 @@ function Main({ session }: { session: Session }) {
         </Modal>
       )}
 
-      {menu && <AccountMenu session={session} pending={outbox.length} onClose={() => setMenu(false)} />}
-    </>
+      {bothSegments && (
+        <nav className="bottom-nav" aria-label="Sales or Inventory">
+          <button className={segment === 'sales' ? 'on' : ''} onClick={() => go(p.sales ? 'calc' : 'salesAdmin')}>
+            <span className="ico">₹</span>
+            Sales
+          </button>
+          <button className={segment === 'inventory' ? 'on' : ''} onClick={() => go(p.inventory ? 'stock' : 'invAdmin')}>
+            <span className="ico">▦</span>
+            Inventory
+          </button>
+        </nav>
+      )}
+
+      {menu && <AccountMenu session={session} pending={outbox.length} install={install} onClose={() => setMenu(false)} />}
+    </div>
   );
 }
 
-function AccountMenu({ session, pending, onClose }: { session: Session; pending: number; onClose: () => void }) {
+function AccountMenu({ session, pending, install, onClose }: { session: Session; pending: number; install: ReturnType<typeof useInstallPrompt>; onClose: () => void }) {
   const [offline, setOffline] = useState(simulateOffline());
   const [signingOut, setSigningOut] = useState(false);
   const p = session.user.permissions;
@@ -326,6 +410,25 @@ function AccountMenu({ session, pending, onClose }: { session: Session; pending:
         {p.approveMaster && ' · approves to master'}
         {p.manageUsers && ' · manages users'}
       </p>
+      {!install.installed && (
+        <div className="switch" style={{ cursor: 'default' }}>
+          <span className="text">
+            Install the app
+            <span className="hint">
+              {install.canPrompt
+                ? 'Opens like an app from your home screen, in its own window, and works offline.'
+                : install.ios
+                  ? 'In Safari, tap Share, then “Add to Home Screen”.'
+                  : 'In Chrome, open the ⋮ menu and choose “Install app” or “Add to Home screen”.'}
+            </span>
+          </span>
+          {install.canPrompt && (
+            <button className="btn small primary" onClick={() => void install.prompt()}>
+              Install
+            </button>
+          )}
+        </div>
+      )}
       {isDemo() && (
         <label className="switch">
           <span className="text">

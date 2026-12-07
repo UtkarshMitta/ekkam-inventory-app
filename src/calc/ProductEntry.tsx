@@ -8,13 +8,15 @@ import { NumberInput } from '../ui/ui';
 
 /**
  * Keyboard-first entry: [Qty] → Enter → [Name] → Enter → [Weight] → Enter adds the line
- * and goes back to Qty. Weights are limited to what the chosen product comes in.
+ * and goes back to the product name (the quantity stays, since it's usually the same).
+ * Weights are limited to what the chosen product comes in. Prices are changed on the line after adding.
  */
 export function ProductEntry(props: {
   catalog: Sku[];
   /** Returns false when the line was refused (e.g. mandatory budget), keeping the entry for editing. */
   onAdd: (line: ProductLine) => boolean;
-  onNewProduct: (name: string) => void;
+  /** Name typed so far and the quantity in the entry row. */
+  onNewProduct: (name: string, qty: number) => void;
 }) {
   const byName = useMemo(() => productNames(props.catalog), [props.catalog]);
   const names = useMemo(() => [...byName.keys()], [byName]);
@@ -23,23 +25,12 @@ export function ProductEntry(props: {
   const [query, setQuery] = useState('');
   const [chosen, setChosen] = useState<string | null>(null);
   const [skuId, setSkuId] = useState('');
-  const [custom, setCustom] = useState(false);
-  const [customPrice, setCustomPrice] = useState<number | null>(null);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
-
-  /** Focus after React has rendered, and select the text so typing replaces it. */
-  const focusSoon = (el: () => HTMLInputElement | HTMLSelectElement | null) =>
-    setTimeout(() => {
-      const target = el();
-      target?.focus();
-      if (target instanceof HTMLInputElement) target.select();
-    }, 0);
 
   const qtyRef = useRef<HTMLInputElement>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   const weightRef = useRef<HTMLSelectElement>(null);
-  const customRef = useRef<HTMLInputElement>(null);
 
   const matches = useMemo(() => searchNames(names, query), [names, query]);
   const weights = chosen ? byName.get(chosen) ?? [] : [];
@@ -64,24 +55,16 @@ export function ProductEntry(props: {
 
   const reset = () => {
     flushSync(() => {
-      setQty(1);
       setQuery('');
       setChosen(null);
       setSkuId('');
-      setCustomPrice(null);
-      setCustom(false);
     });
-    qtyRef.current?.focus();
-    qtyRef.current?.select();
+    nameRef.current?.focus();
   };
 
   const add = () => {
     if (!sku) {
       nameRef.current?.focus();
-      return;
-    }
-    if (custom && !(customPrice != null && customPrice > 0)) {
-      customRef.current?.focus();
       return;
     }
     const accepted = props.onAdd({
@@ -91,7 +74,7 @@ export function ProductEntry(props: {
       weightG: sku.weightG,
       qty: Math.max(1, qty ?? 1),
       mrp: sku.mrp,
-      customPrice: custom ? customPrice : null,
+      customPrice: null,
     });
     if (accepted) reset();
   };
@@ -107,7 +90,7 @@ export function ProductEntry(props: {
     } else if (e.key === 'Enter') {
       e.preventDefault();
       if (open && active < matches.length && matches[active]) choose(matches[active]);
-      else if (open && showAddNew && active === matches.length) props.onNewProduct(query.trim());
+      else if (open && showAddNew && active === matches.length) props.onNewProduct(query.trim(), Math.max(1, qty ?? 1));
       else if (exact) choose(exact);
       else if (matches.length === 1) choose(matches[0]);
       else if (chosen) weightRef.current?.focus();
@@ -119,7 +102,7 @@ export function ProductEntry(props: {
 
   return (
     <div>
-      <div className={`entry ${custom ? 'with-custom' : ''}`}>
+      <div className="entry">
         <label className="field">
           Qty
           <NumberInput
@@ -189,7 +172,7 @@ export function ProductEntry(props: {
                   className={`add-new ${active === matches.length ? 'active' : ''}`}
                   onMouseDown={(e) => {
                     e.preventDefault();
-                    props.onNewProduct(query.trim());
+                    props.onNewProduct(query.trim(), Math.max(1, qty ?? 1));
                   }}
                 >
                   + Add “{query.trim()}” as a new product
@@ -208,8 +191,7 @@ export function ProductEntry(props: {
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
                 e.preventDefault();
-                if (custom) customRef.current?.focus();
-                else add();
+                add();
               }
             }}
           >
@@ -221,46 +203,15 @@ export function ProductEntry(props: {
             ))}
           </select>
         </label>
-        {custom && (
-          <label className="field custom-field">
-            Custom price
-            <NumberInput
-              inputRef={customRef}
-              value={customPrice}
-              min={0}
-              placeholder={sku ? String(sku.mrp) : '₹'}
-              onChange={setCustomPrice}
-              aria-label="Custom price"
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  add();
-                }
-              }}
-            />
-          </label>
-        )}
         <button className="btn primary add-btn" onClick={add} disabled={!sku}>
           Add
         </button>
       </div>
-      <div className="row" style={{ marginTop: 10, justifyContent: 'space-between' }}>
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={custom}
-            onChange={(e) => {
-              setCustom(e.target.checked);
-              if (e.target.checked) focusSoon(() => (sku ? customRef.current : nameRef.current));
-            }}
-          />
-          Use a custom price for this item
-        </label>
-        <button className="btn ghost small" onClick={() => props.onNewProduct(query.trim())}>
+      <div className="row" style={{ marginTop: 8, justifyContent: 'flex-end' }}>
+        <button className="btn ghost small" onClick={() => props.onNewProduct(query.trim(), Math.max(1, qty ?? 1))}>
           + New product
         </button>
       </div>
-      {custom && <p className="tiny muted" style={{ margin: '6px 0 0' }}>Custom prices apply to this quote only and are logged for admins.</p>}
     </div>
   );
 }

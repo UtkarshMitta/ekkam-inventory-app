@@ -28,7 +28,7 @@ function setup() {
   return { db, push, pull, ...tokens };
 }
 
-const item = (id: string, unit: StockItem['unit'] = 'kg'): StockItem => ({ id, name: id, unit, category: '', pendingMaster: false });
+const item = (id: string, unit: StockItem['unit'] = 'kg'): StockItem => ({ id, name: id, unit, category: '', pendingMaster: false, unapproved: false, fromProduct: false });
 
 const entry = (patch: Partial<StockEntry>): StockEntry => ({
   id: 'x',
@@ -144,12 +144,12 @@ describe('inventory backend', () => {
 
   it('shows item edits straight away and writes them to the master on approval', () => {
     const { push, pull, admin, godown, db } = setup();
-    expect(push(godown, { type: 'saveItem', id: 's0', at: '2026-12-02T10:00:00.000Z', itemId: 'i13', name: 'Thepla Crisps 160g', unit: 'units', category: 'Finished goods', isNew: false })[0].ok).toBe(false);
-    push(admin, { type: 'saveItem', id: 's1', at: '2026-12-02T10:00:00.000Z', itemId: 'i13', name: 'Thepla Crisps 160g', unit: 'units', category: 'Finished goods', isNew: false });
-    expect(pull(godown).inventory!.items.find((i) => i.id === 'i13')).toMatchObject({ name: 'Thepla Crisps 160g', pendingMaster: true });
+    expect(push(godown, { type: 'saveItem', id: 's0', at: '2026-12-02T10:00:00.000Z', itemId: 'i13', name: 'Thepla Crisps 75g', unit: 'units', category: 'Finished goods', isNew: false })[0].ok).toBe(false);
+    push(admin, { type: 'saveItem', id: 's1', at: '2026-12-02T10:00:00.000Z', itemId: 'i13', name: 'Thepla Crisps 75g', unit: 'units', category: 'Finished goods', isNew: false });
+    expect(pull(godown).inventory!.items.find((i) => i.id === 'i13')).toMatchObject({ name: 'Thepla Crisps 75g', pendingMaster: true });
     expect(db.all('items').find((r) => r.id === 'i13')!.name).toBe('Thepla Crisps 70g');
     push(admin, { type: 'reviewItemChange', id: 'r1', at: '2026-12-02T11:00:00.000Z', changeId: 's1', decision: 'approve' });
-    expect(db.all('items').find((r) => r.id === 'i13')!.name).toBe('Thepla Crisps 160g');
+    expect(db.all('items').find((r) => r.id === 'i13')!.name).toBe('Thepla Crisps 75g');
     expect(pull(admin).inventory!.itemChanges).toHaveLength(0);
   });
 
@@ -158,5 +158,95 @@ describe('inventory backend', () => {
     push(admin, { type: 'updateUser', id: 'x', at: '2026-12-02T10:00:00.000Z', userId: 'u4', patch: { warehouses: ['w1', 'w3'] } });
     expect(db.all('users').find((u) => u.id === 'u4')!.warehouses).toBe('Main Godown, Dispatch Hub');
     expect(pull(admin).users.find((u) => u.id === 'u4')!.permissions.warehouses).toEqual(['w1', 'w3']);
+  });
+});
+
+describe('inventory corrections', () => {
+  const at = '2026-12-07T10:00:00.000Z';
+
+  it('lists Sales products as items that can be stocked', () => {
+    const { pull, godown } = setup();
+    const items = pull(godown).inventory!.items;
+    const almonds = items.find((i) => i.name === 'California Almonds 100g')!;
+    expect(almonds).toMatchObject({ id: 'sku:p014', unit: 'units', fromProduct: true });
+    // A stock item with the same name isn't listed twice.
+    expect(items.filter((i) => i.name === 'Thepla Crisps 70g')).toHaveLength(1);
+  });
+
+  it('creates a new item only when its stock-inward entry is saved, flagged until approved', () => {
+    const { push, pull, godown, admin } = setup();
+    const e = entry({ id: 'n1', warehouseId: 'w1', lines: [{ itemId: 'new-1', itemName: 'Jaggery', qty: 4, unit: 'kg', baseQty: 4 }], newItems: [{ itemId: 'new-1', name: 'Jaggery', unit: 'kg', category: 'Raw materials' }] });
+    expect(push(godown, { type: 'addEntry', id: 'o1', at, entry: e })[0].ok).toBe(true);
+    const inv = pull(admin).inventory!;
+    expect(inv.items.find((i) => i.id === 'new-1')).toMatchObject({ name: 'Jaggery', unapproved: true });
+    expect(inv.stock.w1['new-1']).toBe(4);
+    expect(inv.itemChanges.find((c) => c.itemId === 'new-1')).toMatchObject({ type: 'add', privileged: false });
+    push(admin, { type: 'reviewItemChange', id: 'r1', at, changeId: inv.itemChanges.find((c) => c.itemId === 'new-1')!.id, decision: 'approve' });
+    expect(pull(admin).inventory!.items.find((i) => i.id === 'new-1')!.unapproved).toBe(false);
+    expect(pull(admin).inventory!.itemHistory[0]).toMatchObject({ itemId: 'new-1', status: 'approved' });
+  });
+
+  it('refuses units an item isn’t counted in, and categories admins haven’t set', () => {
+    const { push, godown, admin } = setup();
+    const bad = entry({ id: 'n2', warehouseId: 'w1', lines: [{ itemId: 'i01', itemName: 'x', qty: 3, unit: 'units', baseQty: 3 }] });
+    expect(push(godown, { type: 'addEntry', id: 'o2', at, entry: bad })[0].error).toMatch(/counted in kg/);
+    expect(push(admin, { type: 'saveItem', id: 's9', at, itemId: 'i99', name: 'Foil', unit: 'units', category: 'Made up', isNew: true })[0].error).toMatch(/Unknown category/);
+  });
+
+  it('edits an entry by deleting the old one on the record and saving the corrected one', () => {
+    const { push, pull, godown, admin } = setup();
+    const corrected = entry({ id: 'n3', warehouseId: 'w1', party: 'Trade fair samples', type: 'outward', outwardType: 'sampling', dispatchDate: '2026-11-28', lines: [{ itemId: 'i09', itemName: 'Kraft gift box (small)', qty: 20, unit: 'units', baseQty: 20 }], replaces: 'e09' });
+    expect(push(godown, { type: 'addEntry', id: 'o3', at, entry: corrected })[0].ok).toBe(true);
+    const inv = pull(admin).inventory!;
+    expect(inv.stock.w1.i09).toBe(280);
+    expect(inv.entries.find((e) => e.id === 'e09')!.deletedBy).toBe('n3-del');
+    expect(inv.entries.find((e) => e.id === 'n3')!.replaces).toBe('e09');
+    // Only your own entries, unless you can delete other people's.
+    const other = { ...corrected, id: 'n4', replaces: 'e03' };
+    expect(push(godown, { type: 'addEntry', id: 'o4', at, entry: other })[0].ok).toBe(false);
+  });
+
+  it('merges items only after approval, moving their stock into the kept item', () => {
+    const { push, pull, admin } = setup();
+    // Goan Cashews 100g bottle (i10, units) and the Sales product Goan Cashews 100g (sku:p011, units).
+    const line = { itemId: 'sku:p011', itemName: 'Goan Cashews 100g', qty: 10, unit: 'units' as const, baseQty: 10 };
+    expect(push(admin, { type: 'addEntry', id: 'o5', at, entry: entry({ id: 'n5', warehouseId: 'w3', lines: [line] }) })[0].ok).toBe(true);
+    push(admin, { type: 'requestMerge', id: 'm0', at, mergeId: 'mg1', targetId: 'i10', sourceIds: ['sku:p011'] });
+    let inv = pull(admin).inventory!;
+    expect(inv.merges).toHaveLength(1);
+    expect(inv.stock.w3).toMatchObject({ i10: 90, 'sku:p011': 10 });
+    push(admin, { type: 'reviewMerge', id: 'm1', at, mergeId: 'mg1', decision: 'approve' });
+    inv = pull(admin).inventory!;
+    expect(inv.items.some((i) => i.id === 'sku:p011')).toBe(false);
+    expect(inv.stock.w3.i10).toBe(100);
+    expect(inv.stock.w3['sku:p011']).toBeUndefined();
+    expect(inv.mergeHistory[0]).toMatchObject({ id: 'mg1', status: 'approved' });
+    // Items counted in different units can't be merged.
+    expect(push(admin, { type: 'requestMerge', id: 'm2', at, mergeId: 'mg2', targetId: 'i01', sourceIds: ['i06'] })[0].error).toMatch(/can’t be merged/);
+  });
+});
+
+describe('sales corrections', () => {
+  it('lets editors change a product’s details and approvers tidy up a change before approving', () => {
+    const db = new MemoryStore(demoSeed);
+    const server = new Server(db, memoryEnv());
+    const login = (u: string) => (server.handle({ action: 'login', userId: u, pin: '1234' }) as { data: { token: string } }).data.token;
+    const admin = login('u1');
+    const sales = login('u2');
+    const push = (t: string, ...ops: Op[]) => (server.handle({ action: 'push', token: t, ops }) as { data: { ok: boolean; error?: string }[] }).data;
+    const pull = (t: string) => (server.handle({ action: 'pull', token: t }) as { data: PullResponse }).data;
+    const at = '2026-12-07T10:00:00.000Z';
+
+    expect(push(sales, { type: 'editProduct', id: 'e1', at, skuId: 'p001', name: 'Dal Mix', weightG: 55, mrp: 65, category: 'Snacks' })[0].ok).toBe(false);
+    push(admin, { type: 'editProduct', id: 'e2', at, skuId: 'p001', name: 'Roasted Dal Mix Classic', weightG: 60, mrp: 65, category: 'Snacks' });
+    expect(pull(sales).catalog.find((s) => s.id === 'p001')).toMatchObject({ name: 'Roasted Dal Mix Classic', weightG: 60, mrp: 65, unapproved: false });
+
+    push(sales, { type: 'addProduct', id: 'a1', at, skuId: 'n1', name: 'ragi chips', weightG: 80, mrp: 99, category: '' });
+    push(admin, { type: 'editChange', id: 'x1', at, changeId: 'a1', name: 'Ragi Chips', weightG: 80, mrp: 95, category: 'Snacks' });
+    push(admin, { type: 'reviewChange', id: 'r1', at, changeId: 'a1', decision: 'approve' });
+    push(admin, { type: 'reviewChange', id: 'r2', at, changeId: 'e2', decision: 'approve' });
+    expect(db.all('products').find((r) => r.id === 'n1')).toMatchObject({ name: 'Ragi Chips', mrp: 95, category: 'Snacks' });
+    expect(db.all('products').find((r) => r.id === 'p001')).toMatchObject({ name: 'Roasted Dal Mix Classic', weightG: 60 });
+    expect(pull(admin).changeHistory.map((c) => c.id).sort()).toEqual(['a1', 'e2']);
   });
 });

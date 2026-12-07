@@ -25,7 +25,7 @@ export const setSimulateOffline = (on: boolean) => localStorage.setItem(OFFLINE_
 
 let demoServer: Server | null = null;
 /** Bump when the demo data changes shape, so old demo data in the browser is replaced. */
-const DEMO_VERSION = '2';
+const DEMO_VERSION = '3';
 
 function demo(): Server {
   if (!demoServer) {

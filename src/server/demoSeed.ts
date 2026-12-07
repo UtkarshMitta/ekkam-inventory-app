@@ -50,7 +50,7 @@ const stockItems: [id: string, name: string, unit: Unit, category: string][] = [
 
 function demoEntries(): Row[] {
   const items = new Map<string, StockItem>(
-    stockItems.map(([id, name, unit, category]) => [id, { id, name, unit, category, pendingMaster: false }]),
+    stockItems.map(([id, name, unit, category]) => [id, { id, name, unit, category, pendingMaster: false, unapproved: false, fromProduct: false }]),
   );
   const line = (id: string, qty: number, unit?: Unit): EntryLine => makeLine(items.get(id)!, qty, unit ?? items.get(id)!.unit);
   const base = { toWarehouseId: '', party: '', outwardType: '' as const, dispatchDate: '', description: '', inputs: [], deletes: '' };
@@ -89,7 +89,7 @@ export const demoSeed: Partial<Record<TableName, Row[]>> = {
   users: [
     { id: 'u1', name: 'Admin (demo)', pin: '1234', active: yes, maxDiscount: 40, editCatalog: yes, removeItems: yes, viewCustomPrices: yes, approveMaster: yes, manageUsers: yes, viewAllQuotes: yes, sales: yes, inventory: yes, warehouses: 'All', viewAllWarehouses: yes, editStockItems: yes, deleteOthersEntries: yes },
     { id: 'u2', name: 'Sales Executive (demo)', pin: '1234', active: yes, maxDiscount: 10, editCatalog: no, removeItems: no, viewCustomPrices: no, approveMaster: no, manageUsers: no, viewAllQuotes: no, sales: yes, inventory: no, warehouses: '', viewAllWarehouses: no, editStockItems: no, deleteOthersEntries: no },
-    { id: 'u3', name: 'Senior Sales (demo)', pin: '1234', active: yes, maxDiscount: 20, editCatalog: yes, removeItems: no, viewCustomPrices: yes, approveMaster: no, manageUsers: no, viewAllQuotes: yes, sales: yes, inventory: yes, warehouses: '', viewAllWarehouses: yes, editStockItems: no, deleteOthersEntries: no },
+    { id: 'u3', name: 'Senior Sales (demo)', pin: '1234', active: yes, maxDiscount: 20, editCatalog: yes, removeItems: no, viewCustomPrices: yes, approveMaster: no, manageUsers: no, viewAllQuotes: no, sales: yes, inventory: yes, warehouses: '', viewAllWarehouses: yes, editStockItems: no, deleteOthersEntries: no },
     { id: 'u4', name: 'Godown Staff (demo)', pin: '1234', active: yes, maxDiscount: 0, editCatalog: no, removeItems: no, viewCustomPrices: no, approveMaster: no, manageUsers: no, viewAllQuotes: no, sales: no, inventory: yes, warehouses: 'Main Godown', viewAllWarehouses: no, editStockItems: no, deleteOthersEntries: no },
   ],
   warehouses: [
@@ -97,6 +97,7 @@ export const demoSeed: Partial<Record<TableName, Row[]>> = {
     { id: 'w2', name: 'Production Unit' },
     { id: 'w3', name: 'Dispatch Hub' },
   ],
+  categories: ['Raw materials', 'Packaging', 'Finished goods', 'Snacks', 'Dry fruits', 'Mouth fresheners', 'Sweets'].map((name, i) => ({ id: `c${i + 1}`, name })),
   items: stockItems.map(([id, name, unit, category]) => ({ id, name, unit, category })),
   recipes: [
     // From the spec: 10 kg Goan Cashews + 100 bottles → 100 bottles of Goan Cashews 100g.
@@ -111,7 +112,6 @@ export const demoSeed: Partial<Record<TableName, Row[]>> = {
   entries: demoEntries(),
   settings: [
     { key: 'gstRate', value: '5' },
-    { key: 'companyLine', value: 'Ekkam · Handcrafted Indian snacks' },
     { key: 'quoteFooter', value: 'Prices valid for 15 days. Thank you for choosing Ekkam.' },
   ],
 };

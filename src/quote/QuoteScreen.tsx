@@ -1,26 +1,26 @@
 import { useMemo, useState } from 'react';
 import { buildQuoteView, quoteToWhatsApp, whatsAppLink, type QuoteView } from '../lib/quoteView';
 import type { AppSettings, Quote } from '../lib/types';
+import { normalizeDraft } from '../lib/defaults';
 import { useToast } from '../ui/ui';
 
 export function quoteViewFor(q: Quote, s: AppSettings): QuoteView {
-  return buildQuoteView(q, {
+  return buildQuoteView(normalizeDraft(q), {
     number: q.number,
     createdAt: new Date(q.createdAt),
     preparedBy: q.createdByName,
     footer: s.quoteFooter,
-    companyLine: s.companyLine,
   });
 }
 
-/** The client-facing quote, with PDF and WhatsApp sharing. */
+/** The client-facing quote first, then the ways to share it. */
 export function QuoteScreen(props: {
   quote: Quote;
   appSettings: AppSettings;
   onBack: () => void;
   backLabel: string;
-  onEdit?: () => void;
-  onDuplicate?: () => void;
+  /** Extra actions: from History, Edit and Duplicate; from the calculator, New quote. */
+  actions?: { label: string; onClick: () => void }[];
 }) {
   const v = useMemo(() => quoteViewFor(props.quote, props.appSettings), [props.quote, props.appSettings]);
   return (
@@ -30,19 +30,14 @@ export function QuoteScreen(props: {
           ← {props.backLabel}
         </button>
         <span className="spacer" />
-        {props.onDuplicate && (
-          <button className="btn small" onClick={props.onDuplicate}>
-            Duplicate & edit
+        {props.actions?.map((a) => (
+          <button key={a.label} className="btn small" onClick={a.onClick}>
+            {a.label}
           </button>
-        )}
-        {props.onEdit && (
-          <button className="btn small" onClick={props.onEdit}>
-            Edit
-          </button>
-        )}
+        ))}
       </div>
-      <ShareBar view={v} phone={props.quote.client.phone} />
       <QuotePaper view={v} />
+      <ShareBar view={v} phone={props.quote.client.phone} />
       {props.quote.edits.length > 0 && (
         <p className="tiny muted">
           Edited {props.quote.edits.length} time{props.quote.edits.length > 1 ? 's' : ''}, last by {props.quote.edits.at(-1)!.byName} on{' '}
@@ -105,6 +100,7 @@ export function ShareBar({ view, phone }: { view: QuoteView; phone: string }) {
 
   return (
     <div className="card" style={{ padding: 12 }}>
+      <h3 style={{ marginBottom: 8 }}>Share</h3>
       <div className="row">
         <a className="btn primary" href={whatsAppLink(text, phone)} target="_blank" rel="noreferrer">
           WhatsApp text
@@ -128,7 +124,6 @@ export function QuotePaper({ view: v }: { view: QuoteView }) {
   return (
     <article className="paper">
       <img className="logo" src={`${import.meta.env.BASE_URL}brand/logo-square.png`} alt="Ekkam" />
-      {v.companyLine && <div className="company">{v.companyLine}</div>}
       <div className="q-title">QUOTATION</div>
       <div className="meta">
         <div>
@@ -156,30 +151,47 @@ export function QuotePaper({ view: v }: { view: QuoteView }) {
           ))}
         </div>
       </div>
-      {v.sections.map((s) => (
-        <div className="sec" key={s.key}>
-          <h4>{s.title}</h4>
-          {s.rows.map((r, i) => (
-            <div className="r" key={i}>
-              <span>
-                {r.label}
-                {r.qty && <span className="muted"> × {r.qty}</span>}
-              </span>
-              {r.amount && <span className="num">{r.amount}</span>}
+      {v.hampers.map((h, hi) => (
+        <div key={hi} className="hamper">
+          {h.title && <h3 className="hamper-title">{h.title}</h3>}
+          {h.sections.map((s) => (
+            <div className="sec" key={s.key}>
+              <div className="qrow head">
+                <h4>{s.title}</h4>
+                {v.columns.qty && <span>Qty</span>}
+                {v.columns.rate && <span>Rate</span>}
+                {v.columns.amount && <span>Amount</span>}
+              </div>
+              {s.rows.map((r, i) => (
+                <div className={`qrow cols-${+v.columns.qty}${+v.columns.rate}${+v.columns.amount}`} key={i}>
+                  <span className="label">{r.label}</span>
+                  {v.columns.qty && <span className="num">{r.qty ?? ''}</span>}
+                  {v.columns.rate && <span className="num">{r.rate ?? ''}</span>}
+                  {v.columns.amount && <span className="num">{r.amount ?? ''}</span>}
+                </div>
+              ))}
             </div>
           ))}
+          {h.totals.length > 0 && (
+            <div className="hamper-totals">
+              {h.totals.map((t) => (
+                <div key={t.label}>
+                  <span>{t.label}</span>
+                  <span className="num">{t.value}</span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       ))}
-      {v.totals.length > 0 && (
-        <div className="totals">
-          {v.totals.map((t) => (
-            <div className="r" key={t.label}>
-              <span>{t.label}</span>
-              <span className="num">{t.value}</span>
-            </div>
-          ))}
-        </div>
-      )}
+      <div className="totals">
+        {v.totals.map((t) => (
+          <div className="r" key={t.label}>
+            <span>{t.label}</span>
+            <span className="num">{t.value}</span>
+          </div>
+        ))}
+      </div>
       {v.footer && <div className="foot">{v.footer}</div>}
     </article>
   );
