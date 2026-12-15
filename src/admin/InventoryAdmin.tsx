@@ -2,11 +2,13 @@ import { useMemo, useState } from 'react';
 import { enqueue } from '../data/sync';
 import { uid } from '../lib/defaults';
 import { compatibleUnits, convert, formatQty, round3 } from '../lib/stock';
-import type { ItemChange, ItemMerge, StockItem, StockLevels, User, Warehouse } from '../lib/types';
+import type { ItemChange, ItemMerge, Sku, StockEntry, StockItem, StockLevels, User, Warehouse } from '../lib/types';
 import { Confirm, Modal, MoreMenu, useToast } from '../ui/ui';
 import { ItemModal } from '../inventory/ItemModal';
 import { ItemPicker } from '../inventory/LinesEditor';
-import { ApprovalHistory, when } from './Admin';
+import { itemMovements, MovementsTable } from '../inventory/ItemEntries';
+import { ApprovalHistory, ProductForm, when } from './Admin';
+import { PRODUCT_PREFIX } from '../server/inventory';
 
 export interface InventoryAdminProps {
   tab: 'review' | 'items' | 'categories';
@@ -19,6 +21,8 @@ export interface InventoryAdminProps {
   categories: string[];
   stock: StockLevels;
   warehouses: Warehouse[];
+  entries: StockEntry[];
+  catalog: Sku[];
 }
 
 const now = () => new Date().toISOString();
@@ -149,8 +153,10 @@ const hasStock = (stock: StockLevels, id: string) => Object.values(stock).some((
 function Items(props: InventoryAdminProps) {
   const [q, setQ] = useState('');
   const [editing, setEditing] = useState<StockItem | 'new' | null>(null);
+  const [editingProduct, setEditingProduct] = useState<Sku | null>(null);
   const [merging, setMerging] = useState(false);
   const p = props.user.permissions;
+  const productOf = (i: StockItem) => props.catalog.find((s) => PRODUCT_PREFIX + s.id === i.id);
   const rows = useMemo(() => {
     const n = q.trim().toLowerCase();
     return n ? props.items.filter((i) => `${i.name} ${i.category}`.toLowerCase().includes(n)) : props.items;
@@ -188,7 +194,15 @@ function Items(props: InventoryAdminProps) {
                 <td className="right" style={{ width: 44 }}>
                   <MoreMenu
                     label={`More for ${i.name}`}
-                    items={p.editStockItems && !i.fromProduct ? [{ label: 'Edit', onClick: () => setEditing(i) }] : []}
+                    items={
+                      i.fromProduct
+                        ? p.editCatalog && productOf(i)
+                          ? [{ label: 'Edit product', onClick: () => setEditingProduct(productOf(i)!) }]
+                          : []
+                        : p.editStockItems || p.approveMaster
+                          ? [{ label: 'Edit', onClick: () => setEditing(i) }]
+                          : []
+                    }
                   />
                 </td>
               </tr>
@@ -205,6 +219,7 @@ function Items(props: InventoryAdminProps) {
           onClose={() => setEditing(null)}
         />
       )}
+      {editingProduct && <ProductForm sku={editingProduct} catalog={props.catalog} onClose={() => setEditingProduct(null)} />}
       {merging && <MergeModal {...props} onClose={() => setMerging(false)} />}
     </section>
   );
@@ -276,73 +291,122 @@ function MergePreview(props: { target?: StockItem; sources: StockItem[]; stock: 
   );
 }
 
+/** Pick two items, see their stock and latest entries side by side, name the result, then send it for approval. */
 function MergeModal(props: InventoryAdminProps & { onClose: () => void }) {
   const toast = useToast();
-  const [target, setTarget] = useState<StockItem | null>(null);
-  const [sources, setSources] = useState<string[]>([]);
+  const [first, setFirst] = useState<StockItem | null>(null);
+  const [second, setSecond] = useState<StockItem | null>(null);
+  const [name, setName] = useState('');
   const [confirming, setConfirming] = useState(false);
-  const candidates = target ? props.items.filter((i) => i.id !== target.id && compatibleUnits(target.unit).includes(i.unit)) : [];
-  const chosen = candidates.filter((i) => sources.includes(i.id));
+  const compatible = first && second ? compatibleUnits(first.unit).includes(second.unit) : true;
+  const stockOf = (item: StockItem) =>
+    props.warehouses.map((w) => ({ w, n: props.stock[w.id]?.[item.id] ?? 0 })).filter((x) => x.n !== 0);
+  const total = (item: StockItem) => round3(stockOf(item).reduce((s, x) => s + x.n, 0));
+  // The merged item keeps the first item's unit; the second item's stock is converted into it.
+  const after = first && second && compatible
+    ? props.warehouses
+        .map((w) => {
+          const a = props.stock[w.id]?.[first.id] ?? 0;
+          const b = props.stock[w.id]?.[second.id] ?? 0;
+          return { w, n: round3(a + convert(b, second.unit, first.unit)) };
+        })
+        .filter((x) => x.n !== 0)
+    : [];
+  const pickFirst = (it: StockItem) => {
+    setFirst(it);
+    setName(it.name);
+  };
+  const others = (exclude: StockItem | null) => props.items.filter((i) => i.id !== exclude?.id);
+  const card = (label: string, item: StockItem | null, pick: (i: StockItem) => void, exclude: StockItem | null) => (
+    <div className="merge-col">
+      <label className="field">
+        {label}
+        <ItemPicker items={others(exclude)} value={item} aria-label={label} placeholder="Search the inventory" onChange={pick} />
+      </label>
+      {item && (
+        <>
+          <div className="small" style={{ margin: '6px 0' }}>
+            {item.unit}
+            {item.category && ` · ${item.category}`}
+            {item.fromProduct && <span className="badge custom" style={{ marginLeft: 6 }}>sales product</span>}
+          </div>
+          <div className="small">
+            Total <b>{formatQty(total(item), item.unit)}</b>
+            {stockOf(item).map((x) => (
+              <span key={x.w.id} className="muted">
+                {' '}
+                · {x.w.name} {formatQty(x.n, item.unit)}
+              </span>
+            ))}
+          </div>
+          <h3 style={{ margin: '8px 0 4px' }}>Latest entries</h3>
+          <MovementsTable rows={itemMovements(item, props.entries, props.warehouses)} limit={5} />
+        </>
+      )}
+    </div>
+  );
   return (
-    <Modal title="Merge items" onClose={props.onClose}>
-      <div className="grid">
-        <label className="field">
-          Item to keep
-          <ItemPicker
-            items={props.items}
-            value={target}
-            aria-label="Item to keep"
-            placeholder="Search items"
-            onChange={(it) => {
-              setTarget(it);
-              setSources([]);
-            }}
-          />
-        </label>
-        {target && (
-          <div>
-            <h3 style={{ marginBottom: 4 }}>Merge into it</h3>
-            <div style={{ maxHeight: '28vh', overflowY: 'auto' }}>
-              {candidates.map((i) => (
-                <label key={i.id} className="check" style={{ display: 'flex', padding: '3px 0' }}>
-                  <input type="checkbox" checked={sources.includes(i.id)} onChange={(e) => setSources(e.target.checked ? [...sources, i.id] : sources.filter((x) => x !== i.id))} />
-                  {i.name} <span className="tiny muted">({i.unit})</span>
-                </label>
-              ))}
-            </div>
-            <p className="tiny muted" style={{ margin: '4px 0 0' }}>
-              Only items counted in {compatibleUnits(target.unit).join(' or ')} can be merged into {target.name}.
-            </p>
-          </div>
-        )}
-        {target && chosen.length > 0 && (
-          <div>
-            <h3 style={{ marginBottom: 2 }}>Preview</h3>
-            <MergePreview target={target} sources={chosen} stock={props.stock} warehouses={props.warehouses} />
-          </div>
-        )}
+    <Modal title="Merge two items" onClose={props.onClose}>
+      <div className="merge-grid">
+        {card('First item (kept)', first, pickFirst, second)}
+        {card('Second item (merged into it)', second, setSecond, first)}
       </div>
+      {first && second && !compatible && (
+        <p className="error-text">
+          {first.name} is counted in {first.unit} and {second.name} in {second.unit}, so they can’t be merged.
+        </p>
+      )}
+      {first && second && compatible && (
+        <div className="merge-result">
+          <h3>After the merge</h3>
+          <label className="field" style={{ marginTop: 6 }}>
+            Name of the merged item
+            <input type="text" value={name} disabled={first.fromProduct} onChange={(e) => setName(e.target.value)} />
+            {first.fromProduct && <span className="tiny muted">Sales products are renamed in Sales → Admin → Products.</span>}
+          </label>
+          <div className="small" style={{ marginTop: 6 }}>
+            {first.unit}
+            {first.category && ` · ${first.category}`} · total{' '}
+            <b>{formatQty(round3(after.reduce((s, x) => s + x.n, 0)), first.unit)}</b>
+            {after.map((x) => (
+              <span key={x.w.id} className="muted">
+                {' '}
+                · {x.w.name} {formatQty(x.n, first.unit)}
+              </span>
+            ))}
+          </div>
+          <p className="tiny muted" style={{ margin: '6px 0 0' }}>
+            {second.name} disappears from lists; its past entries stay in History under its old name and count toward the merged item.
+          </p>
+        </div>
+      )}
       <div className="actions">
         <button className="btn" onClick={props.onClose}>
           Cancel
         </button>
-        <button className="btn primary" disabled={!target || !chosen.length} onClick={() => setConfirming(true)}>
-          Review & send for approval
+        <button className="btn primary" disabled={!first || !second || !compatible || !name.trim()} onClick={() => setConfirming(true)}>
+          Merge…
         </button>
       </div>
-      {confirming && target && (
+      {confirming && first && second && (
         <Confirm
-          title="Send this merge for approval?"
-          confirmLabel="Yes, send"
+          title="Merge these items?"
+          confirmLabel="Yes, send for approval"
           onClose={() => setConfirming(false)}
           onConfirm={async () => {
-            await enqueue({ type: 'requestMerge', id: uid('op-'), at: now(), mergeId: uid('mg-'), targetId: target.id, sourceIds: chosen.map((c) => c.id) });
+            await enqueue({ type: 'requestMerge', id: uid('op-'), at: now(), mergeId: uid('mg-'), targetId: first.id, sourceIds: [second.id], newName: name.trim() });
             toast('Merge sent — approve it in Review to apply it');
             props.onClose();
           }}
         >
           <p>
-            {chosen.map((c) => c.name).join(', ')} will be merged into <b>{target.name}</b> once the merge is approved in Review.
+            <b>{second.name}</b> will be merged into <b>{first.name}</b>
+            {name.trim() !== first.name ? (
+              <>
+                , renamed <b>{name.trim()}</b>
+              </>
+            ) : null}
+            . It takes effect once approved in Review.
           </p>
         </Confirm>
       )}

@@ -57,7 +57,7 @@ export function formatWarehouseList(ids: string[], all: Warehouse[]): string {
 
 /** Warehouses a user can see stock for. */
 export const visibleWarehouses = (user: User, all: Warehouse[]) =>
-  user.permissions.viewAllWarehouses ? all.map((w) => w.id) : user.permissions.warehouses;
+  all.map((w) => w.id).filter((id) => user.permissions.viewWarehouses.includes(id) || user.permissions.warehouses.includes(id));
 
 const toItemChange = (r: Row): ItemChange => ({
   id: str(r.id),
@@ -85,6 +85,7 @@ const toMerge = (r: Row): ItemMerge => ({
   targetName: str(r.targetName),
   sourceIds: str(r.sourceIds).split(',').map((x) => x.trim()).filter(Boolean),
   sourceNames: str(r.sourceNames).split(' | ').filter(Boolean),
+  newName: str(r.newName) || undefined,
   at: str(r.at),
   by: str(r.by),
   byName: str(r.byName),
@@ -115,6 +116,19 @@ export class Inventory {
 
   merges(): ItemMerge[] {
     return this.db.all('merges').map(toMerge);
+  }
+
+  /** Names for admin history. */
+  describeChange(id: string) {
+    const c = this.itemChanges().find((x) => x.id === id);
+    return c ? `${c.type === 'add' ? 'new item' : 'item edit'}: ${c.name} (by ${c.byName})` : id;
+  }
+  describeMerge(id: string) {
+    const m = this.merges().find((x) => x.id === id);
+    return m ? `${m.sourceNames.join(', ')} → ${m.newName || m.targetName}` : id;
+  }
+  itemName(id: string) {
+    return this.allItems().find((i) => i.id === id)?.name ?? id;
   }
 
   categories(): string[] {
@@ -377,6 +391,11 @@ export class Inventory {
         const sources = op.sourceIds.filter((id) => id !== op.targetId).map((id) => items.find((i) => i.id === id));
         if (!target) throw new InventoryError('Choose the item to keep');
         if (!sources.length || sources.some((s) => !s)) throw new InventoryError('Choose at least one other item to merge into it');
+        const newName = str(op.newName).trim();
+        if (newName && newName !== target.name) {
+          if (target.fromProduct) throw new InventoryError('Sales products are renamed in Sales → Admin → Products');
+          if (items.some((i) => i.id !== target.id && !op.sourceIds.includes(i.id) && i.name.toLowerCase() === newName.toLowerCase())) throw new InventoryError(`${newName} already exists`);
+        }
         for (const s of sources) {
           if (!sameFamily(s!.unit, target.unit)) throw new InventoryError(`${s!.name} is counted in ${s!.unit} and ${target.name} in ${target.unit}, so they can’t be merged`);
         }
@@ -386,6 +405,7 @@ export class Inventory {
           targetName: target.name,
           sourceIds: sources.map((s) => s!.id).join(','),
           sourceNames: sources.map((s) => s!.name).join(' | '),
+          newName: str(op.newName).trim() && str(op.newName).trim() !== target.name ? str(op.newName).trim() : '',
           at: op.at,
           by: user.id,
           byName: user.name,
@@ -405,6 +425,12 @@ export class Inventory {
           if (!live.has(merge.targetId) || merge.sourceIds.some((id) => !live.has(id))) {
             throw new InventoryError('One of these items has changed since the merge was set up. Reject it and set it up again.');
           }
+        }
+        if (op.decision === 'approve' && merge.newName && !merge.targetId.startsWith(PRODUCT_PREFIX)) {
+          // The kept item takes the name chosen for the merged item.
+          if (this.db.all('items').some((r) => str(r.id) === merge.targetId)) this.db.update('items', merge.targetId, { name: merge.newName });
+          const pendingAdd = this.itemChanges().find((c) => c.itemId === merge.targetId && c.status === 'pending');
+          if (pendingAdd) this.db.update('itemChanges', pendingAdd.id, { name: merge.newName });
         }
         this.db.update('merges', merge.id, { status: op.decision === 'approve' ? 'approved' : 'rejected', reviewedBy: user.name, reviewedAt: now });
         return;

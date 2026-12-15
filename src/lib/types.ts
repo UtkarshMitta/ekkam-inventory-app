@@ -38,8 +38,10 @@ export interface Permissions {
   inventory: boolean;
   /** Warehouse IDs this user can make stock entries for. */
   warehouses: string[];
-  /** Can view stock in every warehouse, not just their own. */
+  /** Can view stock in every warehouse (shorthand kept for older sheets). */
   viewAllWarehouses: boolean;
+  /** Warehouse IDs this user can view. Always includes the ones they make entries for. */
+  viewWarehouses: string[];
   /** Can add and edit stock items (names, units, categories). */
   editStockItems: boolean;
   /** Can delete stock entries made by other people. */
@@ -84,6 +86,8 @@ export interface ItemMerge {
   targetName: string;
   sourceIds: Id[];
   sourceNames: string[];
+  /** Name for the merged item, if it's not the kept item's current name. */
+  newName?: string;
   at: string;
   by: Id;
   byName: string;
@@ -180,6 +184,19 @@ export interface User {
   name: string;
   active: boolean;
   permissions: Permissions;
+  /** Last time the app synced for this account (shown to account managers). */
+  lastSeen?: string;
+}
+
+/** One line of admin history. */
+export interface Activity {
+  id: Id;
+  at: string;
+  segment: 'sales' | 'inventory' | 'accounts';
+  by: Id;
+  byName: string;
+  action: string;
+  details: string;
 }
 
 export interface ProductLine {
@@ -258,9 +275,8 @@ export interface HamperContents {
   lines: ProductLine[];
   packaging: PackagingLine[];
   addOns: AddOn[];
+  /** Can be negative: a markup above MRP. */
   discountPct: number;
-  /** Shipping per hamper, before its 5% GST. */
-  shipping: number;
   hampers: number;
 }
 
@@ -274,6 +290,8 @@ export interface HamperSet extends HamperContents {
 }
 
 export interface QuoteDraft extends HamperContents {
+  /** Shipping for the whole order, before its 5% GST. Added after the hamper totals, never inside a hamper's price. */
+  shipping: number;
   /** Target per-hamper budget, compared after discount. null = none. */
   budget: number | null;
   settings: QuoteSettings;

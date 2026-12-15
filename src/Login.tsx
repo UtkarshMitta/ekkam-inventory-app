@@ -64,10 +64,10 @@ export function Login() {
           </label>
         )}
         <label className="field">
-          PIN
-          <input className="pin" type="password" inputMode="numeric" autoComplete="current-password" value={pin} onChange={(e) => setPin(e.target.value)} />
+          Password
+          <input type="password" autoComplete="current-password" value={pin} onChange={(e) => setPin(e.target.value)} />
         </label>
-        {isDemo() && <p className="tiny muted" style={{ margin: 0 }}>Demo mode with sample data. Every demo user’s PIN is 1234.</p>}
+        {isDemo() && <p className="tiny muted" style={{ margin: 0 }}>Demo mode with sample data. Every demo user’s password is 1234.</p>}
         {error && <p className="error-text" style={{ margin: 0 }}>{error}</p>}
         <button className="btn primary" disabled={busy || !userId || !pin}>
           {busy ? 'Signing in…' : 'Sign in'}

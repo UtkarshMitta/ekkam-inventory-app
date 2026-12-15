@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { calculate, discountForTarget, formatInr, makeSet, quoteTotal, violatesMandatoryBudget } from './pricing';
-import { buildQuoteView, priceSuffix, quoteToWhatsApp, whatsAppLink } from './quoteView';
+import { calculate, discountForTarget, discountLimits, formatInr, makeSet, quoteTotal, violatesMandatoryBudget } from './pricing';
+import { buildQuoteView, priceSuffix, quoteToWhatsApp, whatsAppAppLink, whatsAppLink } from './quoteView';
 import { emptyDraft, normalizeDraft } from './defaults';
 import type { AddOn, PackagingLine, ProductLine, QuoteDraft } from './types';
 
@@ -22,14 +22,25 @@ const draft = (patch: Partial<QuoteDraft> = {}, settings: Partial<QuoteDraft['se
 };
 
 describe('calculate', () => {
-  it('follows the spec order: sum, discount, shipping + 5% GST, then hampers', () => {
+  it('prices a hamper without shipping; shipping (+5% GST) is added once after the hampers', () => {
     const d = draft({ lines: [line('a', 150, 2)], packaging: [pack(200)], addOns: [addOn(70)], discountPct: 20, shipping: 100, hampers: 50 });
     const t = calculate(d);
     expect(t.discountable).toBe(570);
     expect(t.afterDiscount).toBe(456);
-    expect(t.shipping).toBe(105);
-    expect(t.perHamper).toBe(561);
-    expect(t.grandTotal).toBe(28050);
+    expect(t.perHamper).toBe(456);
+    expect(t.grandTotal).toBe(22800);
+    expect(quoteTotal(d)).toBe(22905);
+  });
+
+  it('treats a negative discount as a markup above MRP', () => {
+    const t = calculate(draft({ lines: [line('a', 1000)], discountPct: -10 }));
+    expect(t.discountAmount).toBe(-100);
+    expect(t.perHamper).toBe(1100);
+  });
+
+  it('caps discounts for staff but not for admins', () => {
+    expect(discountLimits({ maxDiscount: 10, approveMaster: false, manageUsers: false } as never)).toEqual({ min: -100, max: 10 });
+    expect(discountLimits({ maxDiscount: 10, approveMaster: true, manageUsers: false } as never)).toEqual({ min: -100, max: 100 });
   });
 
   it('counts packaging and add-on quantities', () => {
@@ -71,14 +82,17 @@ describe('target price', () => {
     expect(calculate({ ...d, discountPct: pct }).perHamper).toBe(1500);
   });
 
-  it('accounts for shipping, GST exclusion and undiscounted add-ons', () => {
+  it('accounts for GST exclusion and undiscounted add-ons, and ignores shipping', () => {
     const d = draft({ lines: [line('a', 2000)], addOns: [addOn(100)], shipping: 100 }, { excludeGst: true, discountAddOns: false });
     const pct = discountForTarget(d, 1800)!;
     expect(calculate({ ...d, discountPct: pct }).perHamper).toBe(1800);
   });
 
-  it('refuses targets above the full price', () => {
-    expect(discountForTarget(draft({ lines: [line('a', 1000)] }), 1200)).toBeNull();
+  it('works out a markup for targets above the full price', () => {
+    const d = draft({ lines: [line('a', 1000)] });
+    const pct = discountForTarget(d, 1200)!;
+    expect(pct).toBe(-20);
+    expect(calculate({ ...d, discountPct: pct }).perHamper).toBe(1200);
   });
 });
 
@@ -112,6 +126,19 @@ describe('quote view', () => {
   it('formats rupees with paise only when needed', () => {
     expect(formatInr(76.5)).toBe('₹76.50');
     expect(formatInr(20400)).toBe('₹20,400');
+  });
+
+  it('shows items quoted next to a set as "Additional items", and shipping after the hampers', () => {
+    const d = draft({ lines: [line('a', 500)], hampers: 2 });
+    const set = makeSet(d, d, 'Corporate', 's1');
+    const v = buildQuoteView({ ...d, lines: [line('b', 200)], hampers: 1, shipping: 100, sets: [set] }, meta);
+    expect(v.hampers.map((h) => h.title)).toEqual(['Corporate', 'Additional items']);
+    expect(v.hampers[1].totals).toEqual([{ label: 'Subtotal', value: '₹200' }]);
+    expect(v.totals).toEqual([
+      { label: 'Hampers total', value: '₹1,200' },
+      { label: 'Shipping (incl. 5% GST)', value: '₹105' },
+      { label: 'Grand total', value: '₹1,305' },
+    ]);
   });
 
   it('builds price suffixes', () => {
@@ -160,7 +187,7 @@ describe('quote view', () => {
     const d = draft({ lines: [line('a', 500)], hampers: 3 });
     const set = makeSet(d, d, 'Corporate', 's1');
     const v = buildQuoteView({ ...d, lines: [line('b', 200)], hampers: 1, sets: [set] }, meta);
-    expect(v.hampers.map((h) => h.title)).toEqual(['Corporate', 'Hamper']);
+    expect(v.hampers.map((h) => h.title)).toEqual(['Corporate', 'Additional items']);
     expect(v.hampers[0].totals).toEqual([
       { label: 'Price per hamper', value: '₹500' },
       { label: 'Number of hampers', value: '3' },
@@ -179,6 +206,12 @@ describe('quote view', () => {
     expect(d.addOns[0].qty).toBe(1);
     expect(d.settings.discountAddOns).toBe(false);
     expect(d.sets).toEqual([]);
+  });
+
+  it('opens the client’s chat in WhatsApp or WhatsApp Business on Android', () => {
+    expect(whatsAppAppLink('business', 'hi', '98765 43210', true)).toMatch(/^intent:\/\/send\/\?phone=919876543210&text=hi#Intent;scheme=whatsapp;package=com\.whatsapp\.w4b;/);
+    expect(whatsAppAppLink('whatsapp', 'hi', '98765 43210', true)).toContain('package=com.whatsapp;');
+    expect(whatsAppAppLink('business', 'hi', '98765 43210', false)).toBe('https://wa.me/919876543210?text=hi');
   });
 
   it('adds the Indian country code to WhatsApp links', () => {

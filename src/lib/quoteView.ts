@@ -1,4 +1,4 @@
-import { calculateHamper, formatInr, gstFactor, hasContents, quoteTotal, shippingWithGst, unitPrice } from './pricing';
+import { calculateHamper, clampPct, formatInr, gstFactor, hasContents, itemsTotal, quoteTotal, shippingWithGst, unitPrice } from './pricing';
 import { skuLabel } from './defaults';
 import type { HamperContents, PricingRules, QuoteDraft, QuoteSettings, Section } from './types';
 
@@ -66,7 +66,7 @@ export function priceSuffix(settings: Pick<QuoteSettings, 'plusShippingTag'>, ru
 }
 
 function hamperSections(h: HamperContents, rules: PricingRules, s: QuoteSettings): ViewSection[] {
-  const discount = 1 - Math.min(100, Math.max(0, h.discountPct)) / 100;
+  const discount = 1 - clampPct(h.discountPct) / 100;
   // Item prices follow the same basis as the totals: ex-GST when "Exclude GST" is on.
   const gst = rules.excludeGst ? gstFactor(rules.gstRate) : 1;
   const discounted = s.priceMode === 'discounted';
@@ -90,16 +90,18 @@ function hamperSections(h: HamperContents, rules: PricingRules, s: QuoteSettings
   add('products', h.lines.map((l) => row('products', skuLabel(l.name, l.weightG), l.qty, unitPrice(l) * factor(true))));
   add('packaging', h.packaging.map((p) => row('packaging', p.name || 'Packaging', p.qty, p.price * factor(rules.discountPackaging))));
   add('addOns', h.addOns.map((a) => row('addOns', a.name || 'Add-on', a.qty, a.price * factor(rules.discountAddOns))));
-  if (h.shipping > 0) add('shipping', [row('shipping', 'Shipping charges (incl. GST)', 1, shippingWithGst(h.shipping))]);
   return sections;
 }
 
 export function buildQuoteView(d: QuoteDraft, meta: QuoteMeta): QuoteView {
   const s = d.settings;
   const hampers: ViewHamper[] = [];
+  const shipping = shippingWithGst(d.shipping);
+  // Prices of hampers never include shipping; "+ shipping" only appears when none was entered.
+  const suffixFor = (rules: PricingRules) => priceSuffix(s, rules, d.shipping);
 
   for (const set of d.sets) {
-    const suffix = priceSuffix(s, set.pricing, set.shipping);
+    const suffix = suffixFor(set.pricing);
     const totals: ViewHamper['totals'] = [];
     if (s.showSetPrices) {
       totals.push({ label: 'Price per hamper', value: formatInr(set.perHamper) + suffix });
@@ -116,21 +118,31 @@ export function buildQuoteView(d: QuoteDraft, meta: QuoteMeta): QuoteView {
   const current = hasContents(d);
   if (current) {
     const t = calculateHamper(d, s);
-    const suffix = priceSuffix(s, s, d.shipping);
+    const suffix = suffixFor(s);
     const totals: ViewHamper['totals'] = [];
-    const multi = d.sets.length > 0;
-    if (multi || t.hampers > 1) totals.push({ label: 'Price per hamper', value: formatInr(t.perHamper) + suffix });
-    if (t.hampers > 1 && s.showHamperQty) totals.push({ label: 'Number of hampers', value: String(t.hampers) });
-    if (multi && t.hampers > 1) totals.push({ label: 'Total', value: formatInr(t.grandTotal) + suffix });
-    hampers.push({ title: multi ? 'Hamper' : null, sections: hamperSections(d, s, s), totals });
+    if (d.sets.length) {
+      // Items quoted alongside sets aren't a hamper of their own.
+      if (t.hampers > 1) {
+        totals.push({ label: 'Price each', value: formatInr(t.perHamper) + suffix });
+        if (s.showHamperQty) totals.push({ label: 'Quantity', value: String(t.hampers) });
+      }
+      totals.push({ label: 'Subtotal', value: formatInr(t.grandTotal) + suffix });
+    } else if (t.hampers > 1) {
+      totals.push({ label: 'Price per hamper', value: formatInr(t.perHamper) + suffix });
+      if (s.showHamperQty) totals.push({ label: 'Number of hampers', value: String(t.hampers) });
+    }
+    hampers.push({ title: d.sets.length ? 'Additional items' : null, sections: hamperSections(d, s, s), totals });
   }
 
-  // The grand total is always shown.
-  const rules = d.sets.length ? [...d.sets.map((x) => x.pricing), ...(current ? [s] : [])] : [s];
-  const allShipping = d.sets.length ? [...d.sets.map((x) => x.shipping), ...(current ? [d.shipping] : [])] : [d.shipping];
-  const suffix = priceSuffix(s, { ...s, excludeGst: rules.some((r) => r.excludeGst) }, allShipping.some((x) => x > 0) ? 1 : 0);
-  const grandLabel = d.sets.length ? 'Grand total' : 'Total';
-  const totals = [{ label: grandLabel, value: formatInr(quoteTotal(d)) + suffix }];
+  // Shipping is added once, after the hampers; the grand total is always shown.
+  const anyExcl = d.sets.some((x) => x.pricing.excludeGst) || (current && s.excludeGst);
+  const suffix = priceSuffix(s, { ...s, excludeGst: anyExcl }, d.shipping);
+  const totals: QuoteView['totals'] = [];
+  if (d.shipping > 0) {
+    totals.push({ label: d.sets.length || calculateHamper(d, s).hampers > 1 ? 'Hampers total' : 'Hamper price', value: formatInr(itemsTotal(d)) + suffix });
+    if (s.sectionVisible.shipping) totals.push({ label: 'Shipping (incl. 5% GST)', value: formatInr(shipping) });
+  }
+  totals.push({ label: d.sets.length ? 'Grand total' : 'Total', value: formatInr(quoteTotal(d)) + suffix });
 
   const rows = hampers.flatMap((h) => h.sections.flatMap((x) => x.rows));
   const c = d.client;
@@ -184,10 +196,26 @@ export function quoteToWhatsApp(v: QuoteView): string {
   return out.join('\n');
 }
 
-/** wa.me link. Indian 10-digit numbers get the 91 country code. */
-export function whatsAppLink(text: string, phone?: string): string {
+/** Phone number as WhatsApp wants it: digits with country code. Indian 10-digit numbers get 91. */
+export function whatsAppNumber(phone?: string): string {
   let digits = (phone ?? '').replace(/\D/g, '');
   if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);
   if (digits.length === 10) digits = '91' + digits;
-  return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`;
+  return digits;
+}
+
+/** wa.me link: opens WhatsApp (whichever one the phone picks) at the client's chat. */
+export function whatsAppLink(text: string, phone?: string): string {
+  return `https://wa.me/${whatsAppNumber(phone)}?text=${encodeURIComponent(text)}`;
+}
+
+/**
+ * Link that opens the client's chat in a specific app on Android: regular WhatsApp or WhatsApp Business.
+ * Other phones and computers fall back to wa.me, where the phone chooses the app.
+ */
+export function whatsAppAppLink(app: 'whatsapp' | 'business', text: string, phone: string, android: boolean): string {
+  if (!android) return whatsAppLink(text, phone);
+  const pkg = app === 'business' ? 'com.whatsapp.w4b' : 'com.whatsapp';
+  const fallback = encodeURIComponent(whatsAppLink(text, phone));
+  return `intent://send/?phone=${whatsAppNumber(phone)}&text=${encodeURIComponent(text)}#Intent;scheme=whatsapp;package=${pkg};S.browser_fallback_url=${fallback};end`;
 }

@@ -1,4 +1,5 @@
 import type {
+  Activity,
   AppSettings,
   CatalogChange,
   CustomPriceLog,
@@ -32,14 +33,16 @@ export type Op =
   | { type: 'reviewChange'; id: string; at: string; changeId: string; decision: 'approve' | 'reject' }
   | { type: 'editProduct'; id: string; at: string; skuId: string; name: string; weightG: number; mrp: number; category: string }
   | { type: 'editChange'; id: string; at: string; changeId: string; name: string; weightG: number; mrp: number; category: string }
-  | { type: 'updateUser'; id: string; at: string; userId: string; patch: Partial<Permissions> & { active?: boolean } }
+  | { type: 'updateUser'; id: string; at: string; userId: string; patch: Partial<Permissions> & { active?: boolean; name?: string } }
+  | { type: 'createUser'; id: string; at: string; userId: string; name: string; password: string; patch: Partial<Permissions> & { active?: boolean } }
+  | { type: 'setPassword'; id: string; at: string; userId: string; password: string }
   // Inventory
   | { type: 'addEntry'; id: string; at: string; entry: StockEntry }
   | { type: 'deleteEntry'; id: string; at: string; entryId: string; deletionId: string }
   | { type: 'saveItem'; id: string; at: string; itemId: string; name: string; unit: Unit; category: string; isNew: boolean }
   | { type: 'reviewItemChange'; id: string; at: string; changeId: string; decision: 'approve' | 'reject' }
   | { type: 'saveCategories'; id: string; at: string; names: string[] }
-  | { type: 'requestMerge'; id: string; at: string; mergeId: string; targetId: string; sourceIds: string[] }
+  | { type: 'requestMerge'; id: string; at: string; mergeId: string; targetId: string; sourceIds: string[]; newName?: string }
   | { type: 'reviewMerge'; id: string; at: string; mergeId: string; decision: 'approve' | 'reject' };
 
 export type Request =
@@ -68,6 +71,8 @@ export interface PullResponse {
   /** All users with permissions (only for user managers). */
   users: User[];
   inventory: InventoryData | null;
+  /** Admin history for each area, newest first (admins only). */
+  activity: Activity[];
   serverTime: string;
 }
 

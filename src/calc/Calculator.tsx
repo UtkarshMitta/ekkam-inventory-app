@@ -5,6 +5,8 @@ import {
   calculate,
   calculateHamper,
   discountForTarget,
+  discountLimits,
+  isAdmin,
   formatInr,
   hasContents,
   makeSet,
@@ -13,12 +15,13 @@ import {
   round2,
   setTotal,
   shippingWithGst,
+  itemsTotal,
   unitPrice,
   violatesMandatoryBudget,
 } from '../lib/pricing';
 import { formatWeight, skuLabel, uid } from '../lib/defaults';
 import type { ClientDetails, HamperContents, PackagingOption, ProductLine, Quote, QuoteDraft, Sku, User } from '../lib/types';
-import { Modal, NumberInput, useToast } from '../ui/ui';
+import { Confirm, Modal, MoreMenu, NumberInput, useToast } from '../ui/ui';
 import { enqueue } from '../data/sync';
 import { saveQuote } from '../data/quotes';
 
@@ -38,7 +41,7 @@ export function Calculator(p: Props) {
   const { draft, user } = p;
   const toast = useToast();
   const [showAs, setShowAs] = useState(false);
-  const [newProduct, setNewProduct] = useState<{ name: string; qty: number } | null>(null);
+  const [removingSet, setRemovingSet] = useState<string | null>(null);
   const [priceEdit, setPriceEdit] = useState<ProductLine | null>(null);
   const [makingSet, setMakingSet] = useState(false);
   const [clientOpen, setClientOpen] = useState(true);
@@ -49,7 +52,8 @@ export function Calculator(p: Props) {
   const totals = useMemo(() => calculate(draft), [draft]);
   const extremes = useMemo(() => priceExtremes(draft.lines), [draft.lines]);
   const skuById = useMemo(() => new Map(p.catalog.map((s) => [s.id, s])), [p.catalog]);
-  const maxDiscount = user.permissions.maxDiscount;
+  const limits = discountLimits(user.permissions);
+  const admin = isAdmin(user.permissions);
   const s = draft.settings;
 
   /** All edits go through here so the budget rules apply. */
@@ -181,13 +185,28 @@ export function Calculator(p: Props) {
                   {formatInr(set.total)}
                 </div>
               </div>
-              <button
-                className="btn ghost icon danger"
-                aria-label={`Remove set ${set.name}`}
-                onClick={() => p.setDraft({ ...draft, sets: draft.sets.filter((x) => x.id !== set.id) })}
-              >
-                ✕
-              </button>
+              <MoreMenu
+                label={`More for set ${set.name}`}
+                items={[
+                  {
+                    label: 'Back to products',
+                    onClick: () => {
+                      // Put the set's items back in the calculator to change them; its fixed price goes.
+                      p.setDraft({
+                        ...draft,
+                        lines: [...draft.lines, ...set.lines],
+                        packaging: [...draft.packaging, ...set.packaging],
+                        addOns: [...draft.addOns, ...set.addOns],
+                        discountPct: draft.lines.length || draft.packaging.length || draft.addOns.length ? draft.discountPct : set.discountPct,
+                        hampers: draft.lines.length || draft.packaging.length || draft.addOns.length ? draft.hampers : set.hampers,
+                        sets: draft.sets.filter((x) => x.id !== set.id),
+                      });
+                      toast(`“${set.name}” is back in the calculator`);
+                    },
+                  },
+                  { label: 'Remove set…', danger: true, onClick: () => setRemovingSet(set.id) },
+                ]}
+              />
             </div>
           ))}
         </section>
@@ -201,7 +220,7 @@ export function Calculator(p: Props) {
             Advanced settings
           </button>
         </div>
-        <ProductEntry catalog={p.catalog} onAdd={addLine} onNewProduct={(name, qty) => setNewProduct({ name, qty })} />
+        <ProductEntry catalog={p.catalog} user={user} onAdd={addLine} />
         <div className="lines">
           {draft.lines.length === 0 && <div className="empty">No products yet. Type a product name and press Enter.</div>}
           {draft.lines.map((l) => {
@@ -249,6 +268,7 @@ export function Calculator(p: Props) {
         {draft.packaging.length === 0 && <p className="tiny muted" style={{ margin: 0 }}>No packaging. Nothing about packaging appears on the quote.</p>}
         {draft.packaging.map((pk) => (
           <div className="item-row" key={pk.id}>
+            <QtyField value={pk.qty} label="Packaging quantity" onChange={(v) => update((d) => ({ ...d, packaging: d.packaging.map((x) => (x.id === pk.id ? { ...x, qty: v } : x)) }))} />
             <select
               aria-label="Packaging"
               value={pk.packagingId ?? 'custom'}
@@ -287,7 +307,6 @@ export function Calculator(p: Props) {
             ) : (
               <span className="muted small">{formatInr(pk.price)} each</span>
             )}
-            <QtyField value={pk.qty} label="Packaging quantity" onChange={(v) => update((d) => ({ ...d, packaging: d.packaging.map((x) => (x.id === pk.id ? { ...x, qty: v } : x)) }))} />
             <button className="btn ghost icon danger" aria-label="Remove packaging" onClick={() => update((d) => ({ ...d, packaging: d.packaging.filter((x) => x.id !== pk.id) }))}>
               ✕
             </button>
@@ -306,6 +325,7 @@ export function Calculator(p: Props) {
         {draft.addOns.length === 0 && <p className="tiny muted" style={{ margin: 0 }}>e.g. Branding on box — ₹70. Add as many as you need.</p>}
         {draft.addOns.map((a) => (
           <div className="item-row" key={a.id}>
+            <QtyField value={a.qty} label="Add-on quantity" onChange={(v) => update((d) => ({ ...d, addOns: d.addOns.map((x) => (x.id === a.id ? { ...x, qty: v } : x)) }))} />
             <input
               type="text"
               className="name-input"
@@ -321,7 +341,6 @@ export function Calculator(p: Props) {
               aria-label="Add-on price"
               onChange={(v) => update((d) => ({ ...d, addOns: d.addOns.map((x) => (x.id === a.id ? { ...x, price: v ?? 0 } : x)) }))}
             />
-            <QtyField value={a.qty} label="Add-on quantity" onChange={(v) => update((d) => ({ ...d, addOns: d.addOns.map((x) => (x.id === a.id ? { ...x, qty: v } : x)) }))} />
             <button className="btn ghost icon danger" aria-label="Remove add-on" onClick={() => update((d) => ({ ...d, addOns: d.addOns.filter((x) => x.id !== a.id) }))}>
               ✕
             </button>
@@ -339,19 +358,19 @@ export function Calculator(p: Props) {
             Discount %
             <NumberInput
               value={draft.discountPct ? round2(draft.discountPct) : null}
-              min={0}
-              max={maxDiscount}
+              min={limits.min}
+              max={limits.max}
               placeholder="0"
               onChange={(v) => {
-                if ((v ?? 0) >= maxDiscount && maxDiscount < 100) toast(`Your maximum discount is ${maxDiscount}%`);
+                if ((v ?? 0) >= limits.max && limits.max < 100) toast(`Your maximum discount is ${limits.max}%`);
                 return update((d) => ({ ...d, discountPct: v ?? 0 }));
               }}
             />
-            <span className="tiny muted">Max {maxDiscount}%</span>
+            <span className="tiny muted">{admin ? 'Any %; minus = above MRP' : `Max ${limits.max}%; minus = above MRP`}</span>
           </label>
-          <TargetPrice draft={draft} maxDiscount={maxDiscount} onDiscount={(pct) => update((d) => ({ ...d, discountPct: pct }))} />
+          <TargetPrice draft={draft} limits={limits} onDiscount={(pct) => update((d) => ({ ...d, discountPct: pct }))} />
           <label className="field">
-            Shipping per hamper
+            Shipping (whole order)
             <NumberInput value={draft.shipping || null} min={0} placeholder="₹0" onChange={(v) => update((d) => ({ ...d, shipping: v ?? 0 }))} />
             <span className="tiny muted">{draft.shipping > 0 ? `${formatInr(shippingWithGst(draft.shipping))} with 5% GST` : '+5% GST added'}</span>
           </label>
@@ -367,12 +386,9 @@ export function Calculator(p: Props) {
         </div>
 
         <div className="discount-applies">
-          <h3>Discount applies</h3>
+          <h3>Discount applies to</h3>
+          <p className="tiny muted" style={{ margin: '0 0 6px' }}>Products always get the discount. Choose whether these do too:</p>
           <div className="row" style={{ gap: 18 }}>
-            <label className="check">
-              <input type="checkbox" checked disabled />
-              Products
-            </label>
             <label className="check">
               <input type="checkbox" checked={s.discountPackaging} onChange={(e) => update((d) => ({ ...d, settings: { ...d.settings, discountPackaging: e.target.checked } }))} />
               Packaging
@@ -389,13 +405,16 @@ export function Calculator(p: Props) {
             <Row label="Products" value={totals.products} />
             {draft.packaging.length > 0 && <Row label={`Packaging${s.discountPackaging ? '' : ' (no discount)'}`} value={totals.packaging} />}
             {draft.addOns.length > 0 && <Row label={`Add-ons${s.discountAddOns ? '' : ' (no discount)'}`} value={totals.addOns} />}
-            {totals.discountAmount > 0 && <Row label={`Discount (${round2(draft.discountPct)}%)`} value={-totals.discountAmount} />}
+            {totals.discountAmount !== 0 && (
+              <Row label={totals.discountAmount > 0 ? `Discount (${round2(draft.discountPct)}%)` : `Above MRP (+${round2(-draft.discountPct)}%)`} value={-totals.discountAmount} />
+            )}
             <Row label="After discount" value={totals.afterDiscount} strong />
-            {s.excludeGst && <Row label={`Excluding GST (${s.gstRate}%)`} value={totals.beforeShipping} />}
-            {draft.shipping > 0 && <Row label="Shipping incl. 5% GST" value={totals.shipping} />}
-            <Row label="Per hamper" value={totals.perHamper} strong />
+            {s.excludeGst && <Row label={`Excluding GST (${s.gstRate}%)`} value={totals.perHamper} />}
+            <Row label="Price per hamper" value={totals.perHamper} strong />
             {totals.hampers > 1 && <Row label={`Total for ${totals.hampers} hampers`} value={totals.grandTotal} strong />}
-            {draft.sets.length > 0 && <Row label="Quote total (sets + this hamper)" value={total} strong />}
+            {draft.sets.length > 0 && <Row label="All sets and items" value={itemsTotal(draft)} strong />}
+            {draft.shipping > 0 && <Row label="Shipping incl. 5% GST (whole order)" value={shippingWithGst(draft.shipping)} />}
+            {(draft.shipping > 0 || draft.sets.length > 0) && <Row label="Quote total" value={total} strong />}
           </tbody>
         </table>
         <p className="tiny muted" style={{ margin: '8px 0 0' }}>The discount is for your reference only and never appears on the quote.</p>
@@ -456,19 +475,6 @@ export function Calculator(p: Props) {
           }}
         />
       )}
-      {newProduct && (
-        <NewProductModal
-          initialName={newProduct.name}
-          catalog={p.catalog}
-          user={user}
-          onClose={() => setNewProduct(null)}
-          onCreated={(sku) => {
-            const qty = newProduct.qty;
-            setNewProduct(null);
-            addLine({ id: uid('l-'), skuId: sku.id, name: sku.name, weightG: sku.weightG, qty, mrp: sku.mrp, customPrice: null });
-          }}
-        />
-      )}
       {priceEdit && (
         <PriceEditModal
           line={priceEdit}
@@ -488,6 +494,19 @@ export function Calculator(p: Props) {
             toast(user.permissions.editCatalog ? 'List price updated' : 'Price updated — waiting for admin approval');
           }}
         />
+      )}
+      {removingSet && (
+        <Confirm
+          title="Remove this set?"
+          confirmLabel="Yes, remove"
+          onClose={() => setRemovingSet(null)}
+          onConfirm={() => {
+            p.setDraft({ ...draft, sets: draft.sets.filter((x) => x.id !== removingSet) });
+            setRemovingSet(null);
+          }}
+        >
+          <p>The set and its items are taken out of this quote. To change it instead, use “Back to products”.</p>
+        </Confirm>
       )}
       {makingSet && (
         <MakeSetModal
@@ -593,22 +612,22 @@ function ClientCard(props: { client: ClientDetails; open: boolean; onToggle: () 
 }
 
 /** Type the per-hamper price you want; the discount is worked out to match. */
-function TargetPrice(props: { draft: QuoteDraft; maxDiscount: number; onDiscount: (pct: number) => boolean }) {
+function TargetPrice(props: { draft: QuoteDraft; limits: { min: number; max: number }; onDiscount: (pct: number) => boolean }) {
   const toast = useToast();
   const [value, setValue] = useState<number | null>(null);
   const apply = () => {
     if (!value) return;
     const pct = discountForTarget(props.draft, value);
     if (pct == null) {
-      toast(`${formatInr(value)} is more than the full price — a discount can’t get there`, 'warn');
+      toast(`${formatInr(value)} can’t be reached with a discount or markup`, 'warn');
       return;
     }
-    if (pct > props.maxDiscount + 1e-9) {
-      toast(`That needs a ${round2(pct)}% discount — your maximum is ${props.maxDiscount}%`, 'warn');
+    if (pct > props.limits.max + 1e-9) {
+      toast(`That needs a ${round2(pct)}% discount — your maximum is ${props.limits.max}%`, 'warn');
       return;
     }
     if (props.onDiscount(pct)) {
-      toast(`Discount set to ${round2(pct)}%`);
+      toast(pct < 0 ? `Price set ${round2(-pct)}% above MRP` : `Discount set to ${round2(pct)}%`);
       setValue(null);
     }
   };
@@ -633,7 +652,7 @@ function TargetPrice(props: { draft: QuoteDraft; maxDiscount: number; onDiscount
           Set
         </button>
       </div>
-      <span className="tiny muted">Per hamper; sets the discount</span>
+      <span className="tiny muted">Per hamper, before shipping; sets the discount</span>
     </label>
   );
 }
@@ -672,7 +691,6 @@ function MakeSetModal(props: {
     packaging: d.packaging.filter((l) => picked.has(l.id)),
     addOns: d.addOns.filter((l) => picked.has(l.id)),
     discountPct: d.discountPct,
-    shipping: d.shipping,
     hampers: d.hampers,
   };
   const price = calculateHamper(contents, d.settings).perHamper;
@@ -704,7 +722,7 @@ function MakeSetModal(props: {
         Keep these in the calculator too
       </label>
       <p className="small" style={{ marginBottom: 0 }}>
-        {d.hampers} hamper{d.hampers > 1 ? 's' : ''} at <b>{formatInr(price)}</b> each, with today’s discount, shipping and GST settings. The price is then fixed.
+        {d.hampers} hamper{d.hampers > 1 ? 's' : ''} at <b>{formatInr(price)}</b> each, with today’s discount and GST settings (shipping stays separate). The price is then fixed.
       </p>
       <div className="actions">
         <button className="btn" onClick={props.onClose}>
@@ -714,65 +732,6 @@ function MakeSetModal(props: {
           Make set
         </button>
       </div>
-    </Modal>
-  );
-}
-
-function NewProductModal(props: { initialName: string; catalog: Sku[]; user: User; onClose: () => void; onCreated: (sku: Sku) => void }) {
-  const [name, setName] = useState(props.initialName);
-  const [weight, setWeight] = useState<number | null>(null);
-  const [mrp, setMrp] = useState<number | null>(null);
-  const [error, setError] = useState('');
-  const privileged = props.user.permissions.editCatalog;
-
-  const submit = async () => {
-    const n = name.trim();
-    if (!n) return setError('Enter a product name');
-    if (!(mrp && mrp > 0)) return setError('Enter the MRP');
-    const w = weight ?? 0;
-    if (props.catalog.some((s) => s.name.toLowerCase() === n.toLowerCase() && s.weightG === w)) return setError(`${skuLabel(n, w)} is already in the list`);
-    const sku: Sku = { id: uid('p-').slice(0, 14), name: n, weightG: w, mrp, category: '', unapproved: !privileged, pendingMaster: true };
-    await enqueue({ type: 'addProduct', id: uid('op-'), at: new Date().toISOString(), skuId: sku.id, name: n, weightG: w, mrp, category: '' });
-    props.onCreated(sku);
-  };
-
-  return (
-    <Modal title="New product" onClose={props.onClose}>
-      <form
-        className="grid"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void submit();
-        }}
-      >
-        <label className="field">
-          Name
-          <input type="text" value={name} autoFocus onChange={(e) => setName(e.target.value)} />
-        </label>
-        <div className="grid grid-2">
-          <label className="field">
-            <span>Weight (g) {OPTIONAL}</span>
-            <NumberInput value={weight} integer min={0} placeholder="e.g. 100" onChange={setWeight} />
-          </label>
-          <label className="field">
-            MRP (incl. GST)
-            <NumberInput value={mrp} min={0} placeholder="₹" onChange={setMrp} />
-          </label>
-        </div>
-        <p className="tiny muted" style={{ margin: 0 }}>
-          Adds it to the product list and to this quote. It doesn’t change stock.{' '}
-          {privileged ? 'It reaches the master sheet once approved in Admin.' : 'Everyone will see it marked “unapproved” until an admin approves it.'}
-        </p>
-        {error && <p className="error-text" style={{ margin: 0 }}>{error}</p>}
-        <div className="actions">
-          <button type="button" className="btn" onClick={props.onClose}>
-            Cancel
-          </button>
-          <button type="submit" className="btn primary">
-            Add product
-          </button>
-        </div>
-      </form>
     </Modal>
   );
 }

@@ -170,14 +170,23 @@ function Main({ session }: { session: Session }) {
   if (!draft) return null;
 
   return (
-    <div className={bothSegments ? 'has-bottom-nav' : ''}>
+    <div className="has-bottom-nav">
       <header className="topbar">
         <div className="topbar-inner">
           <div className="brand">
-            <img src={`${import.meta.env.BASE_URL}brand/logo-square.png`} alt="" />
-            <span className="brand-name">EKKAM</span>
+            <img className="mark" src={`${import.meta.env.BASE_URL}brand/logo-mark.png`} alt="Ekkam" />
             {isDemo() && <span className="badge custom">demo</span>}
           </div>
+          {bothSegments && (
+            <div className="seg segment-top" role="tablist" aria-label="Sales or Inventory">
+              <button role="tab" aria-selected={segment === 'sales'} className={segment === 'sales' ? 'on' : ''} onClick={() => go(p.sales ? 'calc' : 'salesAdmin')}>
+                Sales
+              </button>
+              <button role="tab" aria-selected={segment === 'inventory'} className={segment === 'inventory' ? 'on' : ''} onClick={() => go(p.inventory ? 'stock' : 'invAdmin')}>
+                Inventory
+              </button>
+            </div>
+          )}
           <span className="spacer" />
           <button className="sync-pill" onClick={() => void sync()} title="Sync now">
             <span className={`dot ${sync$.status === 'idle' ? '' : sync$.status}`} />
@@ -194,56 +203,7 @@ function Main({ session }: { session: Session }) {
             {user.name.split(' ')[0]}
           </button>
         </div>
-        <nav className="tabs">
-          {segment === 'sales' ? (
-            <>
-              {p.sales && (
-                <>
-                  <button className={`tab ${view.tab === 'calc' && !view.quote ? 'active' : ''}`} onClick={() => go('calc')}>
-                    Calculator
-                  </button>
-                  <button className={`tab ${view.tab === 'history' ? 'active' : ''}`} onClick={() => go('history')}>
-                    History
-                  </button>
-                </>
-              )}
-              {salesAdmin && (
-                <button className={`tab ${view.tab === 'salesAdmin' ? 'active' : ''}`} onClick={() => go('salesAdmin')}>
-                  Admin
-                  {salesReview > 0 && <span className="count">{salesReview}</span>}
-                </button>
-              )}
-            </>
-          ) : (
-            <>
-              {p.inventory && (
-                <>
-                  <button className={`tab ${view.tab === 'stock' ? 'active' : ''}`} onClick={() => go('stock')}>
-                    Stock
-                  </button>
-                  <button
-                    className={`tab ${view.tab === 'entry' ? 'active' : ''}`}
-                    onClick={() => {
-                      setEditingEntry(null);
-                      go('entry');
-                    }}
-                  >
-                    New entry
-                  </button>
-                  <button className={`tab ${view.tab === 'invHistory' ? 'active' : ''}`} onClick={() => go('invHistory')}>
-                    History
-                  </button>
-                </>
-              )}
-              {invAdmin && (
-                <button className={`tab ${view.tab === 'invAdmin' ? 'active' : ''}`} onClick={() => go('invAdmin')}>
-                  Admin
-                  {invReview > 0 && <span className="count">{invReview}</span>}
-                </button>
-              )}
-            </>
-          )}
-        </nav>
+
       </header>
 
       <main className="shell">
@@ -302,7 +262,17 @@ function Main({ session }: { session: Session }) {
         ) : view.tab === 'history' ? (
           <History user={user} pendingQuoteIds={pendingQuoteIds} onOpen={(q) => setView({ tab: 'history', quote: q })} />
         ) : view.tab === 'stock' ? (
-          <StockView user={user} warehouses={inv.warehouses} items={inv.items} categories={inv.categories} stock={inv.stock} selected={selectedWarehouses} onSelect={pickWarehouses} />
+          <StockView
+            user={user}
+            warehouses={inv.warehouses}
+            items={inv.items}
+            categories={inv.categories}
+            stock={inv.stock}
+            entries={inv.entries}
+            catalog={data.catalog}
+            selected={selectedWarehouses}
+            onSelect={pickWarehouses}
+          />
         ) : view.tab === 'entry' ? (
           <EntryForm
             user={user}
@@ -341,6 +311,7 @@ function Main({ session }: { session: Session }) {
             user={user}
             changes={data.changes}
             changeHistory={data.changeHistory}
+            activity={data.activity}
             customPrices={data.customPrices}
             catalog={data.catalog}
             users={data.users}
@@ -352,6 +323,7 @@ function Main({ session }: { session: Session }) {
             mergeHistory={inv.mergeHistory}
             categories={inv.categories}
             stock={inv.stock}
+            entries={inv.entries}
           />
         ) : (
           <section className="card">
@@ -380,18 +352,64 @@ function Main({ session }: { session: Session }) {
         </Modal>
       )}
 
-      {bothSegments && (
-        <nav className="bottom-nav" aria-label="Sales or Inventory">
-          <button className={segment === 'sales' ? 'on' : ''} onClick={() => go(p.sales ? 'calc' : 'salesAdmin')}>
-            <span className="ico">₹</span>
-            Sales
-          </button>
-          <button className={segment === 'inventory' ? 'on' : ''} onClick={() => go(p.inventory ? 'stock' : 'invAdmin')}>
-            <span className="ico">▦</span>
-            Inventory
-          </button>
-        </nav>
-      )}
+
+      <nav className="bottom-nav" aria-label="Sections">
+        {segment === 'sales' ? (
+          <>
+            {p.sales && (
+              <>
+                <button className={`tab ${view.tab === 'calc' && !view.quote ? 'active' : ''}`} onClick={() => go('calc')}>
+                  <span className="ico">₹</span>
+                  Calculator
+                </button>
+                <button className={`tab ${view.tab === 'history' ? 'active' : ''}`} onClick={() => go('history')}>
+                  <span className="ico">◷</span>
+                  History
+                </button>
+              </>
+            )}
+            {salesAdmin && (
+              <button className={`tab ${view.tab === 'salesAdmin' ? 'active' : ''}`} onClick={() => go('salesAdmin')}>
+                <span className="ico">⚙</span>
+                Admin
+                {salesReview > 0 && <span className="count">{salesReview}</span>}
+              </button>
+            )}
+          </>
+        ) : (
+          <>
+            {p.inventory && (
+              <>
+                <button className={`tab ${view.tab === 'stock' ? 'active' : ''}`} onClick={() => go('stock')}>
+                  <span className="ico">▦</span>
+                  Stock
+                </button>
+                <button
+                  className={`tab ${view.tab === 'entry' ? 'active' : ''}`}
+                  onClick={() => {
+                    setEditingEntry(null);
+                    go('entry');
+                  }}
+                >
+                  <span className="ico">＋</span>
+                  New entry
+                </button>
+                <button className={`tab ${view.tab === 'invHistory' ? 'active' : ''}`} onClick={() => go('invHistory')}>
+                  <span className="ico">◷</span>
+                  History
+                </button>
+              </>
+            )}
+            {invAdmin && (
+              <button className={`tab ${view.tab === 'invAdmin' ? 'active' : ''}`} onClick={() => go('invAdmin')}>
+                <span className="ico">⚙</span>
+                Admin
+                {invReview > 0 && <span className="count">{invReview}</span>}
+              </button>
+            )}
+          </>
+        )}
+      </nav>
 
       {menu && <AccountMenu session={session} pending={outbox.length} install={install} onClose={() => setMenu(false)} />}
     </div>

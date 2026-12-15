@@ -250,3 +250,71 @@ describe('sales corrections', () => {
     expect(pull(admin).changeHistory.map((c) => c.id).sort()).toEqual(['a1', 'e2']);
   });
 });
+
+describe('accounts and admin history', () => {
+  const at = '2026-12-15T10:00:00.000Z';
+  function server() {
+    const db = new MemoryStore(demoSeed);
+    const srv = new Server(db, memoryEnv());
+    const login = (u: string, pw = '1234') => srv.handle({ action: 'login', userId: u, pin: pw });
+    const token = (u: string, pw = '1234') => (login(u, pw) as { data: { token: string } }).data.token;
+    const push = (t: string, ...ops: Op[]) => (srv.handle({ action: 'push', token: t, ops }) as { data: { ok: boolean; error?: string }[] }).data;
+    const pull = (t: string) => srv.handle({ action: 'pull', token: t });
+    return { db, login, token, push, pull };
+  }
+
+  it('lets admins create accounts with a password and per-warehouse view and entry rights', () => {
+    const { token, push, login, pull } = server();
+    const admin = token('u1');
+    push(admin, {
+      type: 'createUser', id: 'c1', at, userId: 'u9', name: 'Office Manager', password: 'office-22',
+      patch: { inventory: true, sales: false, viewWarehouses: ['w1', 'w3'], warehouses: ['w3'] },
+    });
+    expect(login('u9', 'wrong')).toMatchObject({ ok: false });
+    const om = token('u9', 'office-22');
+    const data = (pull(om) as { data: PullResponse }).data;
+    // Sees the factory (Main Godown) and office (Dispatch Hub) stock, but can only make entries for the office.
+    expect(Object.keys(data.inventory!.stock).sort()).toEqual(['w1', 'w3']);
+    expect(data.user.permissions.warehouses).toEqual(['w3']);
+    const e = { id: 'n1', type: 'inward' as const, at, date: '2026-12-15', by: '', byName: '', warehouseId: 'w1', toWarehouseId: '', party: 'x', outwardType: '' as const, dispatchDate: '', description: '', lines: [{ itemId: 'i01', itemName: 'c', qty: 1, unit: 'kg' as const, baseQty: 1 }], inputs: [], deletes: '' };
+    expect(push(om, { type: 'addEntry', id: 'o1', at, entry: e })[0].ok).toBe(false);
+    expect(push(om, { type: 'addEntry', id: 'o2', at, entry: { ...e, id: 'n2', warehouseId: 'w3' } })[0].ok).toBe(true);
+  });
+
+  it('signs an account out everywhere when its password changes', () => {
+    const { token, push, pull, login } = server();
+    const admin = token('u1');
+    const old = token('u2');
+    push(admin, { type: 'setPassword', id: 'p1', at, userId: 'u2', password: 'new-pass' });
+    expect(pull(old)).toMatchObject({ ok: false, auth: true });
+    expect(login('u2', '1234')).toMatchObject({ ok: false });
+    expect(login('u2', 'new-pass')).toMatchObject({ ok: true });
+  });
+
+  it('keeps an admin history per area, visible to admins only', () => {
+    const { token, push, pull } = server();
+    const admin = token('u1');
+    const sales = token('u2');
+    push(sales, { type: 'changePrice', id: 'p1', at, skuId: 'p001', mrp: 70 });
+    push(admin, {
+      type: 'saveQuote', id: 'q1', at,
+      quote: { id: 'q1', number: 'EK-1', createdBy: 'u1', updatedAt: at, client: { name: 'Acme' }, discountPct: -5, sets: [], grandTotal: 1050 } as never,
+    });
+    push(admin, { type: 'saveCategories', id: 'c1', at, names: ['Raw materials', 'Packaging'] });
+    const log = (pull(admin) as { data: PullResponse }).data.activity;
+    expect(log.find((a) => a.action === 'Changed list price')).toMatchObject({ segment: 'sales', byName: 'Sales Executive (demo)', details: 'Roasted Dal Mix 55g: ₹60 → ₹70' });
+    expect(log.find((a) => a.action.startsWith('Made quote'))!.details).toMatch(/5% above MRP/);
+    expect(log.find((a) => a.action === 'Updated categories')!.segment).toBe('inventory');
+    expect((pull(sales) as { data: PullResponse }).data.activity).toEqual([]);
+  });
+
+  it('renames the kept item when a merge with a new name is approved', () => {
+    const { token, push, pull } = server();
+    const admin = token('u1');
+    push(admin, { type: 'requestMerge', id: 'm1', at, mergeId: 'mg1', targetId: 'i10', sourceIds: ['sku:p011'], newName: 'Goan Cashews 100g' });
+    // Taken by the Sales product being merged, so allowed.
+    push(admin, { type: 'reviewMerge', id: 'm2', at, mergeId: 'mg1', decision: 'approve' });
+    const items = (pull(admin) as { data: PullResponse }).data.inventory!.items;
+    expect(items.find((i) => i.id === 'i10')!.name).toBe('Goan Cashews 100g');
+  });
+});

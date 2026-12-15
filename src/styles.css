@@ -404,3 +404,50 @@ select.invalid { border-color: var(--red); }
 .has-bottom-nav .shell { padding-bottom: calc(180px + env(safe-area-inset-bottom)); }
 .has-bottom-nav .toasts { bottom: calc(150px + env(safe-area-inset-bottom)); }
 @media (max-width: 560px) { .banner { flex-wrap: wrap; } }
+
+/* ---------- round 3 ---------- */
+.entry { grid-template-columns: 64px minmax(0, 1fr) 110px 100px auto; }
+@media (max-width: 560px) {
+  .entry { grid-template-columns: 64px minmax(0, 1fr) minmax(0, 1fr); }
+  .entry > .field:nth-child(2) { grid-column: 2 / 4; }
+  .entry > .field:nth-child(3) { grid-column: 1 / 3; }
+  .entry > .field:nth-child(4) { grid-column: 3 / 4; }
+  .entry .add-btn { grid-column: 1 / -1; }
+}
+.entry.is-new { background: var(--gold-soft); border-radius: 10px; padding: 8px; }
+.price-choice { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--amber-soft); }
+.item-row { grid-template-columns: 74px minmax(0, 1.4fr) minmax(0, 1fr) 32px; }
+.item-row:has(> select + input) { grid-template-columns: 74px minmax(0, 1.2fr) minmax(0, 1fr) 96px 32px; }
+@media (max-width: 560px) {
+  .item-row, .item-row:has(> select + input) { grid-template-columns: 74px minmax(0, 1fr) 28px; }
+  .item-row > select, .item-row > .name-input { grid-column: 2 / -1; }
+  .item-row > .qty-field { grid-row: span 2; align-self: start; }
+}
+.merge-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+@media (max-width: 700px) { .merge-grid { grid-template-columns: 1fr; } }
+.merge-col { min-width: 0; }
+.merge-result { margin-top: 14px; padding: 12px; border-radius: 10px; background: var(--gold-soft); }
+.modal:has(.merge-grid) { width: min(880px, 100%); }
+.modal:has(.sheet-table) { width: min(920px, 100%); }
+.sheet-table th, .sheet-table td { border: 1px solid var(--line); padding: 6px 8px; }
+.sheet-table th { background: #faf9f6; }
+.badge.beta { background: #e8eefc; color: #3651a3; font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; }
+.account summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; align-items: center; cursor: pointer; color: var(--ink); }
+.account summary .acc-name { font-weight: 600; font-size: 15px; }
+.account summary .acc-sum { grid-column: 1 / 2; }
+.account summary .acc-seen { grid-row: 1 / 3; grid-column: 2; text-align: right; }
+.login-card { display: grid; gap: 6px; padding: 12px; border-radius: 10px; background: var(--gold-soft); font-size: 15px; }
+
+/* ---------- round 3 shell: Sales/Inventory on top, sections at the bottom ---------- */
+.brand img.mark { height: 40px; width: auto; }
+.segment-top { margin-left: 4px; }
+.segment-top button { padding: 7px 14px; font-size: 14px; }
+@media (max-width: 560px) {
+  .topbar-inner { flex-wrap: wrap; row-gap: 8px; }
+  .segment-top { order: 5; width: 100%; display: grid; grid-template-columns: 1fr 1fr; margin: 0; }
+}
+.bottom-nav { display: flex; grid-template-columns: none; }
+.bottom-nav .tab { flex: 1; border: 0; background: none; border-radius: 0; padding: 7px 2px 8px; color: var(--muted); font-weight: 600; font-size: 12px; display: flex; flex-direction: column; align-items: center; gap: 1px; position: relative; cursor: pointer; }
+.bottom-nav .tab .ico { font-size: 18px; line-height: 1.15; }
+.bottom-nav .tab.active { color: var(--gold-dark); background: var(--gold-soft); }
+.bottom-nav .tab .count { position: absolute; top: 4px; right: calc(50% - 26px); margin: 0; }

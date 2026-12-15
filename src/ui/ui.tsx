@@ -97,7 +97,8 @@ export function NumberInput(props: {
       id={props.id}
       className={props.className}
       type="text"
-      inputMode={props.integer ? 'numeric' : 'decimal'}
+      // Phones' number pads have no minus key, so fields that take negatives get the full keyboard.
+      inputMode={props.min != null && props.min < 0 ? 'text' : props.integer ? 'numeric' : 'decimal'}
       value={text}
       placeholder={props.placeholder}
       autoFocus={props.autoFocus}
@@ -105,9 +106,11 @@ export function NumberInput(props: {
       onKeyDown={props.onKeyDown}
       onFocus={(e) => e.target.select()}
       onChange={(e) => {
-        const raw = e.target.value.replace(/[^\d.]/g, '');
+        // Negative numbers only where a minimum below zero is allowed (e.g. a markup "discount").
+        const negative = props.min != null && props.min < 0 && e.target.value.trim().startsWith('-');
+        const raw = (negative ? '-' : '') + e.target.value.replace(/[^\d.]/g, '');
         setText(raw);
-        if (raw === '' || raw === '.') {
+        if (raw === '' || raw === '.' || raw === '-' || raw === '-.') {
           last.current = null;
           props.onChange(null);
           return;

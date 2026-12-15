@@ -5,6 +5,7 @@ import { getSyncState, onSyncState, type Session, type SyncState } from './sync'
 import { buildCatalog } from '../lib/catalog';
 import { DEFAULT_GST_RATE } from '../lib/defaults';
 import type {
+  Activity,
   AppSettings,
   CatalogChange,
   CustomPriceLog,
@@ -33,6 +34,12 @@ export function useOutbox(): OutboxRow[] {
 
 const EMPTY: never[] = [];
 
+const NO_PERMISSIONS: User['permissions'] = {
+  maxDiscount: 0, editCatalog: false, removeItems: false, viewCustomPrices: false, approveMaster: false, manageUsers: false,
+  viewAllQuotes: false, sales: false, inventory: false, warehouses: [], viewAllWarehouses: false, viewWarehouses: [],
+  editStockItems: false, deleteOthersEntries: false,
+};
+
 /**
  * Server data with this device's unsent changes laid on top,
  * so edits made offline show up immediately.
@@ -41,6 +48,7 @@ export function useCatalogData(session: Session | null) {
   const baseCatalog = useKv<Sku[]>('catalog', EMPTY);
   const serverChanges = useKv<CatalogChange[]>('changes', EMPTY);
   const changeHistory = useKv<CatalogChange[]>('changeHistory', EMPTY);
+  const activity = useKv<Activity[]>('activity', EMPTY);
   const serverCustomPrices = useKv<CustomPriceLog[]>('customPrices', EMPTY);
   const packaging = useKv<PackagingOption[]>('packaging', EMPTY);
   const users = useKv<User[]>('users', EMPTY);
@@ -53,7 +61,8 @@ export function useCatalogData(session: Session | null) {
     const removed = new Set<string>();
     const reviewed = new Set<string>();
     const localCustom: CustomPriceLog[] = [];
-    const userPatches = new Map<string, Partial<User['permissions']> & { active?: boolean }>();
+    const userPatches = new Map<string, Partial<User['permissions']> & { active?: boolean; name?: string }>();
+    const newUsers: User[] = [];
     const byId = new Map(baseCatalog.map((s) => [s.id, s]));
     const changeEdits = new Map<string, Pick<CatalogChange, 'name' | 'weightG' | 'mrp' | 'category'>>();
 
@@ -79,6 +88,8 @@ export function useCatalogData(session: Session | null) {
         localCustom.push({ id: op.id, at: op.at, by: who.by, byName: who.byName, ...op.entry });
       } else if (op.type === 'updateUser') {
         userPatches.set(op.userId, { ...userPatches.get(op.userId), ...op.patch });
+      } else if (op.type === 'createUser') {
+        newUsers.push({ id: op.userId, name: op.name, active: true, permissions: { ...NO_PERMISSIONS, ...op.patch } });
       }
     }
 
@@ -88,14 +99,14 @@ export function useCatalogData(session: Session | null) {
       .map((c) => (changeEdits.has(c.id) ? { ...c, ...changeEdits.get(c.id) } : c))
       .sort((a, b) => b.at.localeCompare(a.at));
     const customPrices = [...localCustom.reverse(), ...serverCustomPrices];
-    const mergedUsers = users.map((u) => {
+    const mergedUsers = [...users, ...newUsers.filter((n) => !users.some((u) => u.id === n.id))].map((u) => {
       const p = userPatches.get(u.id);
       if (!p) return u;
-      const { active, ...perms } = p;
-      return { ...u, active: active ?? u.active, permissions: { ...u.permissions, ...perms } };
+      const { active, name, ...perms } = p;
+      return { ...u, name: name ?? u.name, active: active ?? u.active, permissions: { ...u.permissions, ...perms } };
     });
-    return { catalog, changes, changeHistory, customPrices, packaging, users: mergedUsers, appSettings, pendingOps: outbox.length };
-  }, [session, baseCatalog, serverChanges, changeHistory, serverCustomPrices, packaging, users, appSettings, outbox]);
+    return { catalog, changes, changeHistory, activity, customPrices, packaging, users: mergedUsers, appSettings, pendingOps: outbox.length };
+  }, [session, baseCatalog, serverChanges, changeHistory, activity, serverCustomPrices, packaging, users, appSettings, outbox]);
 }
 
 export function useSyncState(): SyncState {

@@ -1,13 +1,18 @@
 import { useMemo, useState } from 'react';
 import { formatQty, totalFor } from '../lib/stock';
-import type { StockItem, StockLevels, User, Warehouse } from '../lib/types';
+import type { Sku, StockEntry, StockItem, StockLevels, User, Warehouse } from '../lib/types';
 import { MoreMenu } from '../ui/ui';
 import { ItemModal } from './ItemModal';
+import { ItemEntriesModal } from './ItemEntries';
+import { ProductForm } from '../admin/Admin';
+import { PRODUCT_PREFIX } from '../server/inventory';
 
 /** Warehouses a user can view, and the ones they're assigned to. */
 export function warehouseScope(user: User, all: Warehouse[]) {
   const p = user.permissions;
-  const visible = p.viewAllWarehouses ? all : all.filter((w) => p.warehouses.includes(w.id));
+  // Older saved sessions may not have the per-warehouse list yet.
+  const view = p.viewWarehouses ?? (p.viewAllWarehouses ? all.map((w) => w.id) : []);
+  const visible = all.filter((w) => view.includes(w.id) || p.warehouses.includes(w.id));
   const own = all.filter((w) => p.warehouses.includes(w.id));
   return { visible, own };
 }
@@ -50,6 +55,8 @@ export function StockView(props: {
   items: StockItem[];
   categories: string[];
   stock: StockLevels;
+  entries: StockEntry[];
+  catalog: Sku[];
   selected: string[];
   onSelect: (ids: string[]) => void;
 }) {
@@ -59,7 +66,19 @@ export function StockView(props: {
   const [cats, setCats] = useState<string[]>([]);
   const [hideZero, setHideZero] = useState(false);
   const [editing, setEditing] = useState<StockItem | 'new' | null>(null);
+  const [editingProduct, setEditingProduct] = useState<Sku | null>(null);
+  const [viewing, setViewing] = useState<StockItem | null>(null);
   const canEdit = props.user.permissions.editStockItems;
+  const canEditProducts = props.user.permissions.editCatalog;
+  const productOf = (item: StockItem) => props.catalog.find((s) => PRODUCT_PREFIX + s.id === item.id);
+  const editAction = (item: StockItem) =>
+    item.fromProduct
+      ? canEditProducts && productOf(item)
+        ? [{ label: 'Edit product', onClick: () => setEditingProduct(productOf(item)!) }]
+        : []
+      : canEdit
+        ? [{ label: 'Edit item', onClick: () => setEditing(item) }]
+        : [];
 
   const scope = props.selected.filter((id) => visible.some((w) => w.id === id));
   const units = useMemo(() => [...new Set(props.items.map((i) => i.unit))].sort(), [props.items]);
@@ -162,7 +181,7 @@ export function StockView(props: {
           <div key={cat} style={{ marginTop: 6 }}>
             <h3 style={{ margin: '10px 0 2px' }}>{cat}</h3>
             {list.map(({ item, qty }) => (
-              <div key={item.id} className={`stock-row ${item.unapproved ? 'unapproved' : ''}`}>
+              <div key={item.id} className={`stock-row clickable ${item.unapproved ? 'unapproved' : ''}`} onClick={() => setViewing(item)} title="See this item’s latest entries">
                 <div>
                   <div style={{ fontWeight: 600 }}>
                     {item.name} {item.unapproved && <span className="badge unapproved">unapproved</span>}
@@ -181,7 +200,9 @@ export function StockView(props: {
                 </div>
                 <div className="row" style={{ gap: 2, flexWrap: 'nowrap' }}>
                   <div className={`qty num ${qty < 0 ? 'neg' : qty === 0 ? 'zero' : ''}`}>{formatQty(qty, item.unit)}</div>
-                  {canEdit && !item.fromProduct && <MoreMenu label={`More for ${item.name}`} items={[{ label: 'Edit item', onClick: () => setEditing(item) }]} />}
+                  <span onClick={(e) => e.stopPropagation()}>
+                    <MoreMenu label={`More for ${item.name}`} items={[{ label: 'See latest entries', onClick: () => setViewing(item) }, ...editAction(item)]} />
+                  </span>
                 </div>
               </div>
             ))}
@@ -189,6 +210,8 @@ export function StockView(props: {
         ))}
       </section>
 
+      {viewing && <ItemEntriesModal item={viewing} entries={props.entries} warehouses={props.warehouses} stock={props.stock} visible={visible} onClose={() => setViewing(null)} />}
+      {editingProduct && <ProductForm sku={editingProduct} catalog={props.catalog} onClose={() => setEditingProduct(null)} />}
       {editing && (
         <ItemModal
           item={editing === 'new' ? null : editing}

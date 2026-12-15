@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { buildQuoteView, quoteToWhatsApp, whatsAppLink, type QuoteView } from '../lib/quoteView';
+import { buildQuoteView, quoteToWhatsApp, whatsAppAppLink, whatsAppLink, whatsAppNumber, type QuoteView } from '../lib/quoteView';
 import type { AppSettings, Quote } from '../lib/types';
 import { normalizeDraft } from '../lib/defaults';
 import { useToast } from '../ui/ui';
@@ -98,15 +98,43 @@ export function ShareBar({ view, phone }: { view: QuoteView; phone: string }) {
     toast('Quote text copied');
   };
 
+  const android = /android/i.test(navigator.userAgent);
+  const hasPhone = whatsAppNumber(phone).length >= 10;
+
   return (
     <div className="card" style={{ padding: 12 }}>
-      <h3 style={{ marginBottom: 8 }}>Share</h3>
+      <h3 style={{ marginBottom: 8 }}>Send to the client</h3>
+      {hasPhone ? (
+        <>
+          <p className="small" style={{ margin: '0 0 8px' }}>
+            Opens your chat with <b>{phone}</b> with the quote typed in, ready to send.
+          </p>
+          <div className="row">
+            <a className="btn primary" href={whatsAppAppLink('whatsapp', text, phone, android)} target="_blank" rel="noreferrer">
+              Open chat in WhatsApp
+            </a>
+            <a className="btn primary" href={whatsAppAppLink('business', text, phone, android)} target="_blank" rel="noreferrer">
+              Open chat in WhatsApp Business
+            </a>
+          </div>
+          {!android && (
+            <p className="tiny muted" style={{ margin: '6px 0 0' }}>
+              On iPhone and computers, the phone decides which WhatsApp opens. Choosing between the two works on Android.
+            </p>
+          )}
+        </>
+      ) : (
+        <div className="row">
+          <a className="btn primary" href={whatsAppLink(text)} target="_blank" rel="noreferrer">
+            WhatsApp text
+          </a>
+          <span className="tiny muted">Add the client’s phone number to open their chat directly.</span>
+        </div>
+      )}
+      <h3 style={{ margin: '14px 0 6px' }}>PDF</h3>
       <div className="row">
-        <a className="btn primary" href={whatsAppLink(text, phone)} target="_blank" rel="noreferrer">
-          WhatsApp text
-        </a>
         <button className="btn" onClick={sharePdf} disabled={busy}>
-          Share PDF
+          Share PDF…
         </button>
         <button className="btn" onClick={download} disabled={busy}>
           Download PDF
@@ -115,7 +143,9 @@ export function ShareBar({ view, phone }: { view: QuoteView; phone: string }) {
           Copy text
         </button>
       </div>
-      {!phone && <p className="tiny muted" style={{ margin: '8px 0 0' }}>No phone number: WhatsApp will ask who to send it to.</p>}
+      <p className="tiny muted" style={{ margin: '6px 0 0' }}>
+        “Share PDF” lets you pick WhatsApp or WhatsApp Business, then the client’s chat. Apps can’t attach a file straight into a chat on their own.
+      </p>
     </div>
   );
 }
